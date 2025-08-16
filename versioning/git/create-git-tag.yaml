@@ -1,0 +1,12 @@
+parameters:
+  GIT_VERSION_TAG: ''
+  TAG_SUFFIX: ''
+
+steps: 
+  - script: |
+      version="v${{ parameters.GIT_VERSION_TAG }}${{ parameters.TAG_SUFFIX }}"
+      echo "Tag to push $version"
+      git fetch origin
+      git tag $version origin/$(System.PullRequest.SourceBranch) -f
+      git push origin $version -f
+    displayName: Create Version tag

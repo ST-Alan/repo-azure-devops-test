@@ -1,0 +1,66 @@
+parameters:
+  GITHUB_API_URL: ''
+  GITHUB_TOKEN: ''
+  TARGET_BRANCH: ''
+
+steps:
+- script: |
+
+    if [[ ${{ parameters.TARGET_BRANCH }} == "develop" ]]
+    then
+      
+      echo "Entro rama ${{ parameters.TARGET_BRANCH }}"
+
+      resultadoCodeReview=$(curl -s --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/reviews' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}')
+
+      #jq -r '"State: \(.[].state), User: \(.[].user.login)"'
+      read -r userCodeReview < <(echo $resultadoCodeReview | jq -r '.[-1].user.login')
+      read -r stateCodeReview < <(echo $resultadoCodeReview | jq -r '.[-1].state')
+      read -r fechaCodeReview < <(echo $resultadoCodeReview | jq -r '.[-1].submitted_at')
+
+      #(echo $resultadoCodeReview | jq -r '"\(.[].user.login)"')
+      #stateCodeReview=$(resultadoCodeReview | jq -r '\(.[].state)')
+
+      echo "user: $userCodeReview | state: $stateCodeReview | fecha: $fechaCodeReview"
+
+      if [ -z "$userCodeReview" ] || [ -z "$stateCodeReview" ] || [ -z "$fechaCodeReview" ];
+      then
+        echo "##[error]No se encontraron resultados de Reviewer"
+        exit 1
+      else
+        if [ "$userCodeReview" == "null" ] || [ "$stateCodeReview" == "null" ] || [ "$fechaCodeReview" == "null" ];
+        then
+          echo "##[error]No se encontró aprobación de Reviewer para el PR $(System.PullRequest.PullRequestNumber)"
+          exit 1
+        else
+          echo "Se encontraron datos del revisor"
+        fi
+      fi
+
+      lastCommitDate=$(curl -s --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/commits' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq -r '.[-1].commit.author.date')
+
+      echo "Fecha de último commit del PR: $lastCommitDate"
+
+      if [[ "$fechaCodeReview" > "$lastCommitDate" ]]
+      then
+        echo "##[section]La fecha de Code Review $fechaCodeReview es mayor a la fecha del último commit $lastCommitDate del PR"
+      else
+        echo "##[error]La fecha de Code Review $fechaCodeReview debe ser mayor a la fecha del último commit $lastCommitDate del PR"
+        exit 1
+      fi
+
+
+      #codereviewstate=$(curl --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/reviews' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq -r '.[].state')
+      ##jq -r '"State: \(.[].state), User: \(.[].user.login)"'
+      #echo "Datos de codereview state: $codereviewstate"
+
+      #if [[ "$codereviewstate" == "APPROVED" ]]
+      #then
+      #  echo "Se encontró aprobación de code review para el PR"
+      #else
+      #  echo "No se encontró aprobación de code review para el PR"
+      #  exit 1
+      #fi
+    fi
+
+  displayName: Validate code review GitHub

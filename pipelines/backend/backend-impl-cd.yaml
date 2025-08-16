@@ -1,0 +1,122 @@
+parameters:
+  AWS_ACCESS_KEY_ID: ''
+  AWS_SECRET_ACCESS_KEY: ''    
+  AWS_ACCOUNT: ''
+  AWS_REGION: ''
+  AWS_ROLE_BY_ACCOUNT: ''
+  DYNAMODB_SEED_DEPLOY: false
+  DIRECTORIES_DEPLOY: ['']
+  ENVIRONMENT_STAGE: ''
+  ENVIRONMENT_LIBRARY_GROUP: ''
+  ENVIRONMENT_BRANCH: ''
+  JIRA_PROJECT_KEY: ''
+  PACKAGE_VERSION: ''
+  SMTP_EMAIL_RECIVERS: ''
+
+stages:
+  - stage: Deploy_${{ parameters.ENVIRONMENT_STAGE }}
+    displayName: 'Deploy ${{ parameters.ENVIRONMENT_STAGE }}'
+    dependsOn: CI_${{ parameters.ENVIRONMENT_STAGE }}
+    condition: and(succeeded(), eq(variables['System.PullRequest.TargetBranch'], '${{ parameters.ENVIRONMENT_BRANCH }}'))
+    variables:
+      - group: ${{ parameters.ENVIRONMENT_LIBRARY_GROUP }}
+      - name: CALCULATED_VERSION_VERSIONING
+        value: $[stageDependencies.CI_${{ parameters.ENVIRONMENT_STAGE }}.Continuous_Integration.outputs['Caculate_Version_${{ parameters.ENVIRONMENT_STAGE }}.CALCULATED_VERSION']]
+      - name: CURRENT_DATE
+        value: $[ format('{0:yyyy}.{0:MM}.{0:dd}', pipeline.startTime) ]
+    jobs:
+      - deployment:          
+        displayName: 'Deploying App'
+        environment: ${{ parameters.ENVIRONMENT_STAGE }}
+        strategy:
+          runOnce:
+            preDeploy:
+              steps: 
+                - checkout: self
+                  persistCredentials: true
+                - template: ../../Versioning/Git/create-git-tag.yaml
+                  parameters:
+                    GIT_VERSION_TAG: $(CALCULATED_VERSION_VERSIONING)
+            
+                - template: ../../Versioning/Git/approve-github-merge-request.yaml
+                  parameters:
+                    GITHUB_TOKEN: $(GITHUB_TOKEN)
+                    GITHUB_API_URL: $(GITHUB_API_URL)
+
+            deploy:
+              steps:
+                - checkout: self
+                  persistCredentials: true 
+
+                # THESE STEPS SHOULD BE EXECUTED ON CI TEMPLATE
+                # - template: ../runtime-compile/nodejs/install-nodejs.yaml
+                #   parameters:
+                #     NODE_VERSION: ${{ parameters.NODE_VERSION }}
+                #     BLOCK_OLD_VERSIONS: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+
+                # - template: ../runtime-compile/nodejs/cache-node.yaml
+                #   parameters:
+                #     NPM_CONFIG_CACHE: $(NPM_CONFIG_CACHE_PATH)
+                #     NPM_CLEAN_FORCE: ${{ parameters.NPM_CLEAN_FORCE }}
+                
+                # - template: ../runtime-compile/nodejs/npm-install.yaml
+                #   parameters:
+                #     DIRECTORIES_INSTALL: ${{ parameters.DIRECTORIES_INSTALL }}
+
+                # - template: ../Runtime-compile/nodejs/npm-build.yaml
+                #   parameters:
+                #     DIRECTORIES_BUILD: ${{ parameters.DIRECTORIES_BUILD }}
+                
+                - template: ../../Versioning/Git/approve-github-merge-request.yaml
+                  parameters:
+                    GITHUB_TOKEN: $(GITHUB_TOKEN)
+                    GITHUB_API_URL: ${{ parameters.GITHUB_API_URL }}
+
+                - template: ../../deploy/serverless/serverless-deploy.yaml
+                  parameters:
+                    AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+                    AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+                    AWS_REGION: ${{ parameters.AWS_REGION }}
+                    AWS_ACCOUNT: ${{ parameters.AWS_ACCOUNT }}
+                    AWS_ROLE_BY_ACCOUNT: ${{ parameters.AWS_ROLE_BY_ACCOUNT }}
+                    STAGE: $(STAGE)
+                    DYNAMODB_SEED_DEPLOY: ${{ parameters.DYNAMODB_SEED_DEPLOY }}
+                    DIRECTORIES_DEPLOY: ${{ parameters.DIRECTORIES_DEPLOY }}
+                    NODE_VERSION: ${{ parameters.NODE_VERSION }}
+            
+                - ${{ if eq(parameters.ENVIRONMENT_STAGE, 'PROD') }}:
+                    - template: ../../Versioning/Jira/create-project-version.yaml
+                      parameters:
+                        JIRA_TOKEN: $(JIRA_TOKEN)
+                        JIRA_API_URL: ${{ parameters.JIRA_API_URL }}
+                        JIRA_PROJECT_KEY: ${{ parameters.JIRA_PROJECT_KEY }}
+                        VERSION_NUMBER: $(CALCULATED_VERSION_VERSIONING)
+                        RELEASE_DATE: $(CURRENT_DATE)
+                    
+                    - template: ../../Versioning/Git/create-git-tag.yaml
+                      parameters:
+                        GIT_VERSION_TAG: $(CALCULATED_VERSION_VERSIONING)
+                    
+                    - template: ../../Versioning/Jira/release-project-version.yaml
+                      parameters:
+                        JIRA_TOKEN: $(JIRA_TOKEN)
+                        JIRA_API_URL: ${{ parameters.JIRA_API_URL }}
+                        JIRA_PROJECT_VERSION_ID: $(CreateProjectVersion.VERSION_ID)
+                        RELEASE_DATE: $(CURRENT_DATE)
+                
+                # THESE STEPS SHOULD BE EXECUTED ON CI TEMPLATE
+                # - template: ../package/serverless/generate-artifacts.yaml
+                #   parameters:
+                #     STAGE: $(STAGE)
+                #     DIRECTORIES_DEPLOY: ${{ parameters.DIRECTORIES_DEPLOY }}
+
+                # - template: ../package/nexus/upload-artifact.yaml
+                #   parameters:
+                #     NEXUS_REPO: $(NEXUS_REPO)
+                #     NEXUS_USERNAME: $(NEXUS_USERNAME)
+                #     NEXUS_PASSWORD: $(NEXUS_PASSWORD)
+                #     NEXUS_URL: $(NEXUS_URL)  
+                #     ZIP_PATH: '$(Build.ArtifactStagingDirectory)/nexus-artifact.zip'
+                #     VERSION: $(CALCULATED_VERSION_VERSIONING) 
+                #     NEXUS_SUFFIX: $(NEXUS_SUFFIX)
+                #     PACKAGE_VERSION: ${{ parameters.PACKAGE_VERSION }}

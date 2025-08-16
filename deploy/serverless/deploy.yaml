@@ -1,0 +1,60 @@
+parameters:
+  AWS_ACCESS_KEY_ID: ''
+  AWS_SECRET_ACCESS_KEY: ''
+  AWS_SESSION_TOKEN: ''
+  STAGE: ''
+  DYNAMODB_SEED_DEPLOY: false
+  DIRECTORIES_DEPLOY: ['.']
+  SERVERLESS_FORCE: ''
+  IS_NEW_API_CATALOG: ''
+  URL_API_CATALOG: 'https://842d8wgxyf.execute-api.us-east-1.amazonaws.com/PROD/api-sec/'
+
+steps:     
+  - ${{ each dir in parameters.DIRECTORIES_DEPLOY }}:
+      - script: |
+          set -e
+          
+          apigateway=''
+          cd "${{ dir }}"
+
+          if [[ "${{ parameters.IS_NEW_API_CATALOG }}" = true ]]; then
+            export ENDPOINT_API=${{ parameters.URL_API_CATALOG }}
+          else
+            export ENDPOINT_API=$(ENDPONT_API_OLD_CATALOG)
+          fi
+
+          serverless_force_value=''
+          if [[ "${{ parameters.SERVERLESS_FORCE }}" = true ]]
+          then
+              serverless_force_value='--force'
+          fi
+          
+          # Print serverless output directly to console
+          serverless deploy --stage ${{ parameters.STAGE }} $serverless_force_value --verbose
+
+
+          if [ "${{ dir }}" = "." ]; then
+              idApiGateway=$(echo "$outputLog" | grep -oP 'apiGatewayRestApiId:\s*\K\w+' | head -1)
+              if [ ${#idApiGateway} -le 12 ]; then
+                  apigateway=$idApiGateway
+              fi
+          fi
+
+          echo "##vso[task.setvariable variable=apigateway;isOutput=true]$apigateway"
+        displayName: 'Deploy ${{ dir }}'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ parameters.AWS_SESSION_TOKEN }}
+          SLS_DEBUG: '*'
+
+      - script: |
+          export ENDPOINT_API=$(ENDPOINT_API_CATALOG)  
+          serverless dynamodb:seed --stage ${{ parameters.STAGE }}
+        displayName: 'Deploy dynamodb ${{ dir }}'
+        condition: and(succeeded(), eq(${{ parameters.DYNAMODB_SEED_DEPLOY }}, true))
+        failOnStderr: false
+        env:
+          AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ parameters.AWS_SESSION_TOKEN }}

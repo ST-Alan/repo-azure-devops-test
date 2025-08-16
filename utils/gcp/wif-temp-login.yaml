@@ -1,0 +1,34 @@
+parameters:
+  - name: GCLOUD_LOGIN
+    type: boolean
+    default: false
+
+steps:
+  - script: |
+      echo "##vso[task.setvariable variable=GOOGLE_APPLICATION_CREDENTIALS]$(Pipeline.Workspace)/.workload_identity.wlconfig"
+    displayName: Set GOOGLE_APPLICATION_CREDENTIALS
+  - task: AzureCli@2
+    inputs:
+      connectedServiceNameARM: WorkloadIdentityFederationGCP
+      addSpnToEnvironment: true
+      scriptType: 'bash'
+      scriptLocation: 'inlineScript'
+      inlineScript: |
+        echo $idToken > $(Pipeline.Workspace)/.workload_identity.jwt
+        cat << EOF > $GOOGLE_APPLICATION_CREDENTIALS
+        {
+          "type": "external_account",
+          "audience": "//iam.googleapis.com/projects/$(GoogleCloud.WorkloadIdentity.ProjectNumber)/locations/global/workloadIdentityPools/$(GoogleCloud.WorkloadIdentity.Pool)/providers/$(GoogleCloud.WorkloadIdentity.Provider)",
+          "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+          "token_url": "https://sts.googleapis.com/v1/token",
+          "credential_source": {
+            "file": "$(Pipeline.Workspace)/.workload_identity.jwt"
+          },
+          "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$(GoogleCloud.WorkloadIdentity.ServiceAccount):generateAccessToken"
+        }
+        EOF
+    displayName: Create credential for GCP with Workload Identity
+  - ${{ if eq(parameters.GCLOUD_LOGIN, true) }}:
+    - script: |
+        gcloud auth login --cred-file=$(GOOGLE_APPLICATION_CREDENTIALS)
+      displayName: Login to gcloud with Workload Identity

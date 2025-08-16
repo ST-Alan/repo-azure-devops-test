@@ -1,0 +1,9 @@
+parameters:
+  EXECUTE_STEP: true
+
+steps:
+  - bash: |
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        curl -s https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
+      fi
+    displayName: 'Install TFLint'

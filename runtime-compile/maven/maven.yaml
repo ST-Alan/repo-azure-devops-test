@@ -1,0 +1,13 @@
+parameters:
+  MAVEN_GOALS: ''
+  MAVEN_POM_FILE: ''
+  MAVEN_OPTIONS: ''
+  MAVEN_DISPLAY_NAME: ''
+
+steps:
+  - task: Maven@4
+    inputs:
+      goals: ${{ parameters.MAVEN_GOALS }}
+      mavenPomFile: ${{ parameters.MAVEN_POM_FILE }}
+      options: ${{ parameters.MAVEN_OPTIONS }}
+    displayName: ${{ parameters.MAVEN_DISPLAY_NAME }}

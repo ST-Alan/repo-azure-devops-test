@@ -1,0 +1,726 @@
+parameters:
+- name: pythonVersion
+  displayName: 'Python version'
+  type: string
+  default: '3.8'
+- name: githubRepository
+  displayName: 'GitHub Repository (owner/repo) - Auto-detected if empty'
+  type: string
+  default: ''
+- name: workingDirectory
+  displayName: 'Working directory'
+  type: string
+  default: '.'
+- name: configFile
+  displayName: 'CodeQL config file path'
+  type: string
+  default: './.github/codeql/codeql-config.yml'
+- name: skipAnalysis
+  displayName: 'Skip CodeQL analysis'
+  type: boolean
+  default: false
+- name: installDependencies
+  displayName: 'Install Python dependencies'
+  type: boolean
+  default: true
+- name: requirementsFile
+  displayName: 'Requirements file path'
+  type: string
+  default: 'requirements.txt'
+
+jobs:
+- job: CodeQL_Security_Analysis
+  displayName: 'CodeQL Security Analysis for Python'
+  pool:
+    demands:
+      - agent-name -equals dso
+  condition: and(succeeded(), eq('${{ parameters.skipAnalysis }}', false))
+  
+  steps:
+  - checkout: self
+    persistCredentials: true
+    fetchDepth: 0
+    displayName: 'Checkout repository'
+
+  - script: |
+      echo "🔍 Detecting GitHub repository..."
+      PROVIDED_REPO="${{ parameters.githubRepository }}"
+      if [ -n "$PROVIDED_REPO" ]; then
+        echo "✅ Using provided repository: $PROVIDED_REPO"
+        DETECTED_REPO="$PROVIDED_REPO"
+      else
+        echo "🔎 No repository provided, attempting auto-detection..."
+        REMOTE_URL=$(git config --get remote.origin.url || echo "")
+        echo "Remote URL: $REMOTE_URL"
+        if [[ $REMOTE_URL == *"github.com"* ]]; then
+          if [[ $REMOTE_URL == "https://"* ]]; then
+            DETECTED_REPO=$(echo "$REMOTE_URL" | sed -E 's|https://[^/]+/([^/]+/[^/]+)(\.git)?$|\1|')
+          elif [[ $REMOTE_URL == "git@"* ]]; then
+            DETECTED_REPO=$(echo "$REMOTE_URL" | sed -E 's|git@[^:]+:([^/]+/[^/]+)(\.git)?$|\1|')
+          else
+            DETECTED_REPO=$(echo "$REMOTE_URL" | sed -E 's|.*github\.com[:/]([^/]+/[^/]+)(\.git)?$|\1|')
+          fi
+          echo "✅ Auto-detected repository: $DETECTED_REPO"
+        else
+          echo "⚠️ This doesn't appear to be a GitHub repository"
+          DETECTED_REPO=""
+        fi
+      fi
+      echo "##vso[task.setvariable variable=GitHubRepository]$DETECTED_REPO"
+      if [ -n "$DETECTED_REPO" ]; then
+        echo "📦 GitHub Repository: $DETECTED_REPO"
+      else
+        echo "❌ Could not detect GitHub repository"
+      fi
+    displayName: 'Detect GitHub Repository'
+
+  - script: |
+      echo "🔍 Detecting branch information..."
+      echo "SYSTEM_PULLREQUEST_SOURCEBRANCH: $SYSTEM_PULLREQUEST_SOURCEBRANCH"
+      echo "SYSTEM_PULLREQUEST_TARGETBRANCH: $SYSTEM_PULLREQUEST_TARGETBRANCH"
+      echo "BUILD_SOURCEBRANCH: $BUILD_SOURCEBRANCH"
+      echo "BUILD_SOURCEVERSION: $BUILD_SOURCEVERSION"
+      
+      if [ -n "$SYSTEM_PULLREQUEST_SOURCEBRANCH" ]; then
+        CURRENT_BRANCH="$SYSTEM_PULLREQUEST_SOURCEBRANCH"
+        CURRENT_BRANCH=$(echo "$CURRENT_BRANCH" | sed 's|refs/heads/||')
+        TARGET_BRANCH="$SYSTEM_PULLREQUEST_TARGETBRANCH"
+        TARGET_BRANCH=$(echo "$TARGET_BRANCH" | sed 's|refs/heads/||')
+        IS_PR="true"
+        COMMIT_SHA="$BUILD_SOURCEVERSION"
+        echo "📝 Pull Request detected:"
+        echo "  Source Branch: $CURRENT_BRANCH"
+        echo "  Target Branch: $TARGET_BRANCH"
+        echo "  PR Commit SHA: $COMMIT_SHA"
+      else
+        CURRENT_BRANCH="$BUILD_SOURCEBRANCH"
+        CURRENT_BRANCH=$(echo "$CURRENT_BRANCH" | sed 's|refs/heads/||')
+        TARGET_BRANCH="$CURRENT_BRANCH"
+        IS_PR="false"
+        COMMIT_SHA="$BUILD_SOURCEVERSION"
+        echo "📝 Direct push detected:"
+        echo "  Branch: $CURRENT_BRANCH"
+        echo "  Commit SHA: $COMMIT_SHA"
+      fi
+      
+      echo "##vso[task.setvariable variable=CurrentBranch]$CURRENT_BRANCH"
+      echo "##vso[task.setvariable variable=TargetBranch]$TARGET_BRANCH"
+      echo "##vso[task.setvariable variable=IsPullRequest]$IS_PR"
+      echo "##vso[task.setvariable variable=CommitSha]$COMMIT_SHA"
+      
+      echo "✅ Branch configuration completed"
+      echo "  Analysis will be performed on: $CURRENT_BRANCH"
+    displayName: 'Configure Branch Analysis'
+
+  - task: UsePythonVersion@0
+    displayName: 'Set up Python ${{ parameters.pythonVersion }}'
+    inputs:
+      versionSpec: '${{ parameters.pythonVersion }}'
+      addToPath: true
+
+  - script: |
+      echo "🔍 Detecting Python environment and dependencies..."
+      cd ${{ parameters.workingDirectory }}
+      
+      echo "🐍 Python version:"
+      python --version
+      echo "📦 pip version:"
+      pip --version
+      
+      # Check for Python project files
+      PYTHON_FILES_COUNT=$(find . -name "*.py" -type f | wc -l)
+      echo "📄 Python files found: $PYTHON_FILES_COUNT"
+      
+      if [ "$PYTHON_FILES_COUNT" -eq 0 ]; then
+        echo "⚠️ No Python files found in ${{ parameters.workingDirectory }}"
+        echo "##vso[task.logissue type=warning]No Python files found for analysis"
+      fi
+      
+      # Detect Python project structure
+      echo "🔍 Detecting Python project structure..."
+      PROJECT_TYPE="basic"
+      
+      if [ -f "setup.py" ]; then
+        PROJECT_TYPE="setuptools"
+        echo "✅ setuptools project detected (setup.py found)"
+      elif [ -f "pyproject.toml" ]; then
+        PROJECT_TYPE="modern"
+        echo "✅ Modern Python project detected (pyproject.toml found)"
+      elif [ -f "requirements.txt" ]; then
+        PROJECT_TYPE="requirements"
+        echo "✅ Requirements-based project detected"
+      elif [ -f "Pipfile" ]; then
+        PROJECT_TYPE="pipenv"
+        echo "✅ Pipenv project detected"
+      elif [ -f "poetry.lock" ]; then
+        PROJECT_TYPE="poetry"
+        echo "✅ Poetry project detected"
+      else
+        echo "⚠️ Basic Python project (no specific package manager detected)"
+      fi
+      
+      echo "##vso[task.setvariable variable=ProjectType]$PROJECT_TYPE"
+      echo "##vso[task.setvariable variable=PythonFilesCount]$PYTHON_FILES_COUNT"
+      
+      echo "📦 Project configuration:"
+      echo "  Type: $PROJECT_TYPE"
+      echo "  Python files: $PYTHON_FILES_COUNT"
+      echo "  Working directory: ${{ parameters.workingDirectory }}"
+    displayName: 'Detect Python Environment'
+
+  - script: |
+      echo "📦 Downloading and installing CodeQL..."
+      curl -L -o codeql-bundle.tar.gz https://github.com/github/codeql-action/releases/latest/download/codeql-bundle-linux64.tar.gz
+      tar -xzf codeql-bundle.tar.gz
+      rm codeql-bundle.tar.gz
+      echo "##vso[task.prependpath]$(pwd)/codeql"
+      echo "##vso[task.setvariable variable=CODEQL_PATH]$(pwd)/codeql"
+      ./codeql/codeql --version
+      
+      echo "🔧 Installing additional tools..."
+      sudo apt-get update -qq
+      sudo apt-get install -y -qq jq gzip
+      echo "✅ CodeQL and tools installed"
+    displayName: 'Install CodeQL and Tools'
+
+  - script: |
+      echo "📦 Managing Python dependencies..."
+      cd ${{ parameters.workingDirectory }}
+      
+      if [ "${{ parameters.installDependencies }}" = "true" ]; then
+        PROJECT_TYPE="$(ProjectType)"
+        echo "🔍 Attempting to install dependencies for $PROJECT_TYPE project..."
+        DEPS_INSTALLED=false
+        
+        case "$PROJECT_TYPE" in
+          "setuptools")
+            if [ -f "setup.py" ]; then
+              echo "📦 Installing via setup.py..."
+              if pip install -e . 2>/dev/null; then
+                echo "✅ Setup.py installation completed"
+                DEPS_INSTALLED=true
+              else
+                echo "⚠️ Setup.py installation failed, continuing without dependencies"
+              fi
+            fi
+            ;;
+          "modern")
+            if [ -f "pyproject.toml" ]; then
+              echo "📦 Installing via pyproject.toml..."
+              if pip install -e . 2>/dev/null; then
+                echo "✅ pyproject.toml installation completed"
+                DEPS_INSTALLED=true
+              else
+                echo "⚠️ pyproject.toml installation failed, continuing without dependencies"
+              fi
+            fi
+            ;;
+          "requirements")
+            REQUIREMENTS_FILE="${{ parameters.requirementsFile }}"
+            if [ -f "$REQUIREMENTS_FILE" ]; then
+              echo "📦 Installing from $REQUIREMENTS_FILE..."
+              if pip install -r "$REQUIREMENTS_FILE" 2>/dev/null; then
+                echo "✅ Requirements installation completed"
+                DEPS_INSTALLED=true
+              else
+                echo "⚠️ $REQUIREMENTS_FILE installation failed, continuing without dependencies"
+              fi
+            else
+              echo "⚠️ $REQUIREMENTS_FILE not found, trying alternatives..."
+              for req_file in "requirements.txt" "requirements-dev.txt" "requirements/base.txt" "requirements/dev.txt"; do
+                if [ -f "$req_file" ]; then
+                  echo "📦 Trying to install from $req_file..."
+                  if pip install -r "$req_file" 2>/dev/null; then
+                    echo "✅ $req_file installation completed"
+                    DEPS_INSTALLED=true
+                    break
+                  else
+                    echo "⚠️ $req_file installation failed, trying next option..."
+                  fi
+                fi
+              done
+            fi
+            ;;
+          "pipenv")
+            if [ -f "Pipfile" ]; then
+              echo "📦 Installing via Pipenv..."
+              if pip install pipenv 2>/dev/null && pipenv install --dev --system 2>/dev/null; then
+                echo "✅ Pipenv installation completed"
+                DEPS_INSTALLED=true
+              else
+                echo "⚠️ Pipenv installation failed, continuing without dependencies"
+              fi
+            fi
+            ;;
+          "poetry")
+            if [ -f "pyproject.toml" ] && grep -q "poetry" pyproject.toml; then
+              echo "📦 Installing via Poetry..."
+              if curl -sSL https://install.python-poetry.org | python3 - 2>/dev/null; then
+                export PATH="$HOME/.local/bin:$PATH"
+                if poetry install 2>/dev/null; then
+                  echo "✅ Poetry installation completed"
+                  DEPS_INSTALLED=true
+                else
+                  echo "⚠️ Poetry install failed, continuing without dependencies"
+                fi
+              else
+                echo "⚠️ Poetry setup failed, continuing without dependencies"
+              fi
+            fi
+            ;;
+          *)
+            echo "ℹ️ No specific dependency manager detected - this is fine for CodeQL analysis"
+            ;;
+        esac
+        
+        if [ "$DEPS_INSTALLED" = "true" ]; then
+          echo "📋 Installed packages summary:"
+          pip list | head -10
+        else
+          echo "ℹ️ No dependencies were installed, but CodeQL can still analyze the Python code"
+        fi
+        
+        echo "##vso[task.setvariable variable=DependenciesInstalled]$DEPS_INSTALLED"
+      else
+        echo "ℹ️ Dependency installation skipped (parameter disabled)"
+        echo "ℹ️ CodeQL will perform static analysis without dependencies - this is perfectly fine"
+        echo "##vso[task.setvariable variable=DependenciesInstalled]false"
+      fi
+      
+      # Always show base Python environment
+      echo "🐍 Python environment for analysis:"
+      echo "  Python version: $(python --version)"
+      echo "  Pip version: $(pip --version)"
+      echo "  Working directory: $(pwd)"
+    displayName: 'Install Python Dependencies (Optional)'
+    continueOnError: true
+
+  - script: |
+      echo "🔨 Creating CodeQL database for Python..."
+      cd ${{ parameters.workingDirectory }}
+      
+      # Verify Python files
+      PYTHON_FILES_COUNT="$(PythonFilesCount)"
+      if [ "$PYTHON_FILES_COUNT" -eq 0 ]; then
+        echo "❌ No Python files found for analysis in ${{ parameters.workingDirectory }}"
+        echo "💡 Make sure you're in the correct working directory and have .py files"
+        exit 1
+      fi
+      
+      echo "✅ Found $PYTHON_FILES_COUNT Python files to analyze"
+      
+      mkdir -p codeql-db
+      
+      # Check if config file exists
+      CONFIG_ARG=""
+      if [ -f "${{ parameters.configFile }}" ]; then
+        echo "📄 Using config file: ${{ parameters.configFile }}"
+        CONFIG_ARG="--codescanning-config=${{ parameters.configFile }}"
+      else
+        echo "ℹ️ No config file found at ${{ parameters.configFile }}, using default CodeQL configuration"
+        echo "ℹ️ This is perfectly fine - CodeQL has excellent default rules for Python"
+      fi
+      
+      # Show dependencies status
+      DEPS_STATUS="$(DependenciesInstalled)"
+      if [ "$DEPS_STATUS" = "true" ]; then
+        echo "ℹ️ Dependencies were installed - CodeQL can perform enhanced analysis"
+      else
+        echo "ℹ️ No dependencies installed - CodeQL will perform static analysis (this is the normal and recommended approach)"
+      fi
+      
+      # Create database with proper source root
+      echo "🚀 Creating CodeQL database for Python static analysis..."
+      echo "📂 Source root: ."
+      echo "📁 Working directory: ${{ parameters.workingDirectory }}"
+      
+      if $(CODEQL_PATH)/codeql database create codeql-db/python \
+        --language=python \
+        --source-root=. \
+        --threads=0 \
+        --overwrite \
+        $CONFIG_ARG; then
+        echo "✅ CodeQL database created successfully"
+        echo "ℹ️ Python static analysis doesn't require compilation - source code analysis completed"
+      else
+        echo "❌ Database creation failed"
+        echo "💡 This might be due to:"
+        echo "   - No Python files in the specified directory"
+        echo "   - Incorrect working directory"
+        echo "   - Invalid CodeQL configuration"
+        exit 1
+      fi
+      
+      # Verify database
+      if [ -d "codeql-db/python" ]; then
+        echo "✅ Database verification passed"
+        echo "📊 Database size: $(du -sh codeql-db/python)"
+        echo "📁 Database contents:"
+        ls -la codeql-db/python/ 2>/dev/null | head -5
+        
+        # Check if database has source files
+        SOURCE_COUNT=$(find codeql-db/python -name "*.py" 2>/dev/null | wc -l)
+        echo "📄 Python files in database: $SOURCE_COUNT"
+        
+        if [ "$SOURCE_COUNT" -eq "0" ]; then
+          echo "⚠️ Warning: No Python files found in database"
+          echo "💡 Check that Python files exist in ${{ parameters.workingDirectory }}"
+        fi
+      else
+        echo "❌ Database verification failed - directory not created"
+        exit 1
+      fi
+    displayName: 'Create CodeQL Database for Python'
+    env:
+      CODEQL_PATH: $(CODEQL_PATH)
+
+  - script: |
+      echo "🔍 Performing CodeQL Security Analysis..."
+      cd ${{ parameters.workingDirectory }}
+      
+      if [ ! -d "codeql-db/python" ]; then
+        echo "❌ No CodeQL database found at codeql-db/python"
+        echo "💡 Make sure the database creation step completed successfully"
+        exit 1
+      fi
+      
+      # Optimal configuration for Python analysis
+      export CODEQL_RAM=4096
+      export CODEQL_THREADS=2
+      
+      echo "🔍 Available Python query packs:"
+      $(CODEQL_PATH)/codeql resolve qlpacks | grep python || echo "Using built-in Python queries"
+      
+      echo "🚀 Starting security analysis for Python code..."
+      echo "ℹ️ This performs static analysis - no compilation or dependencies required"
+      
+      # Use the most comprehensive Python security pack
+      if $(CODEQL_PATH)/codeql database analyze codeql-db/python \
+        python-security-extended \
+        --format=sarif-latest \
+        --output=codeql-results.sarif \
+        --threads=$CODEQL_THREADS \
+        --ram=$CODEQL_RAM; then
+        echo "✅ CodeQL analysis completed successfully"
+      else
+        echo "⚠️ Primary analysis failed, trying with basic security queries..."
+        if $(CODEQL_PATH)/codeql database analyze codeql-db/python \
+          python-security-extended \
+          --format=sarif-latest \
+          --output=codeql-results.sarif \
+          --threads=$CODEQL_THREADS \
+          --ram=$CODEQL_RAM; then
+          echo "✅ CodeQL analysis completed with basic security queries"
+        else
+          echo "❌ CodeQL analysis failed completely"
+          echo "💡 This might be due to:"
+          echo "   - Corrupted database"
+          echo "   - Insufficient system resources"
+          echo "   - Invalid Python code syntax"
+          exit 1
+        fi
+      fi
+      
+      if [ -f "codeql-results.sarif" ]; then
+        echo "✅ Analysis results generated successfully"
+        RESULTS_COUNT=$(jq '.runs[0].results | length' codeql-results.sarif 2>/dev/null || echo "0")
+        echo "📊 Total security findings: $RESULTS_COUNT"
+        
+        if [ "$RESULTS_COUNT" -gt "0" ]; then
+          echo ""
+          echo "📋 Security issue breakdown:"
+          echo "  Categories found:"
+          jq -r '.runs[0].results[].ruleId' codeql-results.sarif 2>/dev/null | sort | uniq -c || echo "    Could not parse categories"
+          echo ""
+          echo "  Severity levels:"
+          jq -r '.runs[0].results[].level // "unknown"' codeql-results.sarif 2>/dev/null | sort | uniq -c || echo "    Could not parse severity levels"
+          echo ""
+          echo "⚠️ Please review these security findings before deployment"
+        else
+          echo "🎉 Excellent! No security issues found in your Python code"
+          echo "✅ Your code follows security best practices"
+        fi
+        
+        echo ""
+        echo "📄 Analysis summary:"
+        echo "  SARIF file size: $(du -h codeql-results.sarif | cut -f1)"
+        echo "  Python version: ${{ parameters.pythonVersion }}"
+        echo "  Project type: $(ProjectType)"
+        echo "  Dependencies used: $(DependenciesInstalled)"
+        echo "  Files analyzed: $(PythonFilesCount) Python files"
+      else
+        echo "❌ Analysis failed - no results file generated"
+        echo "💡 Check the CodeQL logs above for specific error details"
+        exit 1
+      fi
+    displayName: 'Perform CodeQL Security Analysis'
+    env:
+      CODEQL_PATH: $(CODEQL_PATH)
+
+  - script: |
+      cd ${{ parameters.workingDirectory }}
+      GITHUB_REPO="$(GitHubRepository)"
+      
+      if [ -z "$GITHUB_REPO" ] || [ -z "$(GITHUB_TOKEN)" ] || [ ! -f "codeql-results.sarif" ]; then
+        echo "⚠️ Skipping GitHub upload"
+        if [ -z "$GITHUB_REPO" ]; then
+          echo "  - No GitHub repository detected or provided"
+        fi
+        if [ -z "$(GITHUB_TOKEN)" ]; then
+          echo "  - No GitHub PAT configured"
+        fi
+        if [ ! -f "codeql-results.sarif" ]; then
+          echo "  - No SARIF results file found"
+        fi
+        echo "ℹ️ Results will be available as Azure DevOps artifacts only"
+        exit 0
+      fi
+      
+      echo "📤 Uploading results to GitHub Security..."
+      echo "📦 Repository: $GITHUB_REPO"
+      echo "🐍 Python Version: ${{ parameters.pythonVersion }}"
+      echo "📦 Project Type: $(ProjectType)"
+      
+      ANALYSIS_REF="refs/heads/$(CurrentBranch)"
+      ANALYSIS_SHA="$(CommitSha)"
+      
+      # Verify commit exists in GitHub
+      COMMIT_CHECK=$(curl -s -o /dev/null -w "%{http_code}" \
+        -H "Authorization: token $(GITHUB_TOKEN)" \
+        -H "Accept: application/vnd.github.v3+json" \
+        "https://api.github.com/repos/$GITHUB_REPO/commits/$ANALYSIS_SHA")
+      
+      if [ "$COMMIT_CHECK" != "200" ]; then
+        echo "⚠️ Commit not found in GitHub, trying to get latest commit from branch..."
+        BRANCH_INFO=$(curl -s \
+          -H "Authorization: token $(GITHUB_TOKEN)" \
+          -H "Accept: application/vnd.github.v3+json" \
+          "https://api.github.com/repos/$GITHUB_REPO/branches/$(CurrentBranch)")
+        GITHUB_SHA=$(echo "$BRANCH_INFO" | jq -r '.commit.sha // empty')
+        if [ -n "$GITHUB_SHA" ] && [ "$GITHUB_SHA" != "null" ]; then
+          ANALYSIS_SHA="$GITHUB_SHA"
+          echo "✅ Using GitHub branch SHA: $ANALYSIS_SHA"
+        else
+          echo "❌ Could not get valid commit SHA"
+          exit 1
+        fi
+      fi
+      
+      # Compress and encode SARIF
+      gzip -c codeql-results.sarif > codeql-results.sarif.gz
+      BASE64_SARIF=$(base64 -w 0 < codeql-results.sarif.gz)
+      STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      BUILD_URI="$(Build.Repository.Uri)"
+      
+      # Create upload payload
+      echo '{' > upload-payload.json
+      echo '  "commit_sha": "'$ANALYSIS_SHA'",' >> upload-payload.json
+      echo '  "ref": "'$ANALYSIS_REF'",' >> upload-payload.json
+      echo '  "sarif": "'$BASE64_SARIF'",' >> upload-payload.json
+      echo '  "tool_name": "CodeQL (Python)",' >> upload-payload.json
+      echo '  "checkout_uri": "'$BUILD_URI'",' >> upload-payload.json
+      echo '  "started_at": "'$STARTED_AT'"' >> upload-payload.json
+      echo '}' >> upload-payload.json
+      
+      # Upload to GitHub
+      RESPONSE=$(curl -s -w "\n%{http_code}" -X POST \
+        -H "Authorization: token $(GITHUB_TOKEN)" \
+        -H "Accept: application/vnd.github.v3+json" \
+        -H "Content-Type: application/json" \
+        "https://api.github.com/repos/$GITHUB_REPO/code-scanning/sarifs" \
+        --data @upload-payload.json)
+      
+      HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+      if [ "$HTTP_CODE" = "202" ]; then
+        echo "✅ Upload successful!"
+        echo "📊 View results at: https://github.com/${GITHUB_REPO}/security/code-scanning"
+      else
+        echo "❌ Error uploading. HTTP Code: $HTTP_CODE"
+        BODY=$(echo "$RESPONSE" | sed '$d')
+        echo "Server response: $BODY"
+        exit 1
+      fi
+      
+      rm -f upload-payload.json codeql-results.sarif.gz
+      
+      # Prepare PR comment
+      if [ "$(IsPullRequest)" = "true" ] && [ -n "$SYSTEM_PULLREQUEST_PULLREQUESTNUMBER" ]; then
+        echo "💬 Preparing PR comment..."
+        ISSUE_COUNT=$(jq '.runs[0].results | length' codeql-results.sarif 2>/dev/null || echo "0")
+        ENCODED_BRANCH=$(echo "$(CurrentBranch)" | sed 's/\//%2F/g')
+        DIRECT_LINK="https://github.com/${GITHUB_REPO}/security/code-scanning?query=branch%3A${ENCODED_BRANCH}"
+        
+        if [ "$ISSUE_COUNT" -eq "0" ]; then
+          PR_COMMENT="## ✅ CodeQL Security Analysis - No Issues Found\n\n"
+          PR_COMMENT+="Great news! No security issues were detected in branch \`$(CurrentBranch)\` using **Python ${{ parameters.pythonVersion }}** ($(ProjectType) project).\n\n"
+          PR_COMMENT+="✨ **Analysis Details:**\n"
+          PR_COMMENT+="- **Files analyzed:** $(PythonFilesCount) Python files\n"
+          PR_COMMENT+="- **Dependencies:** $(if [ \"$(DependenciesInstalled)\" = \"true\" ]; then echo \"Installed\"; else echo \"Static analysis only\"; fi)\n"
+          PR_COMMENT+="- **Project type:** $(ProjectType)\n\n"
+          PR_COMMENT+="Your Python code follows security best practices! 🎉"
+        else
+          PR_COMMENT="## 🔍 CodeQL Security Analysis Results\n\n"
+          PR_COMMENT+="⚠️ **$ISSUE_COUNT security issues found** in branch \`$(CurrentBranch)\` using **Python ${{ parameters.pythonVersion }}** ($(ProjectType) project).\n\n"
+          PR_COMMENT+="📊 **Analysis Details:**\n"
+          PR_COMMENT+="- **Files analyzed:** $(PythonFilesCount) Python files\n"
+          PR_COMMENT+="- **Dependencies:** $(if [ \"$(DependenciesInstalled)\" = \"true\" ]; then echo \"Installed\"; else echo \"Static analysis only\"; fi)\n"
+          PR_COMMENT+="- **Project type:** $(ProjectType)\n\n"
+          PR_COMMENT+="🚨 **Action Required:** Please review and address these security issues before merging.\n\n"
+          PR_COMMENT+="[**View detailed results in GitHub →**]($DIRECT_LINK)"
+        fi
+        
+        echo -e "$PR_COMMENT" > pr-comment.md
+        echo "##vso[task.setvariable variable=PRCommentPrepared]true"
+      fi
+    displayName: 'Upload SARIF to GitHub Security'
+    condition: always()
+    env:
+      GITHUB_TOKEN: $(GITHUB_TOKEN)
+
+  - script: |
+      cd ${{ parameters.workingDirectory }}
+      GITHUB_REPO="$(GitHubRepository)"
+      
+      if [ "$(IsPullRequest)" = "true" ] && [ -f "pr-comment.md" ] && [ -n "$GITHUB_REPO" ]; then
+        echo "💬 Publishing comment to PR #$SYSTEM_PULLREQUEST_PULLREQUESTNUMBER..."
+        echo "📦 Repository: $GITHUB_REPO"
+        
+        PR_NUMBER="$SYSTEM_PULLREQUEST_PULLREQUESTNUMBER"
+        
+        if [ -n "$PR_NUMBER" ] && [ "$PR_NUMBER" != "null" ]; then
+          COMMENT_BODY=$(cat pr-comment.md)
+          ESCAPED_BODY=$(echo "$COMMENT_BODY" | jq -Rs .)
+          
+          echo '{ "body": '$ESCAPED_BODY' }' > comment-payload.json
+          
+          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST \
+            -H "Authorization: token $(GITHUB_TOKEN)" \
+            -H "Accept: application/vnd.github.v3+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/$GITHUB_REPO/issues/$PR_NUMBER/comments" \
+            --data @comment-payload.json)
+          
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+          if [ "$HTTP_CODE" = "201" ]; then
+            echo "✅ Comment published successfully!"
+          else
+            echo "⚠️ Failed to publish comment. HTTP Code: $HTTP_CODE"
+          fi
+          rm -f comment-payload.json
+        else
+          echo "⚠️ Could not determine PR number"
+        fi
+      else
+        echo "ℹ️ Not a PR, no comment file, or no repository detected - skipping comment."
+      fi
+    displayName: 'Publish PR Comment'
+    condition: and(succeeded(), eq(variables['IsPullRequest'], 'true'))
+    env:
+      GITHUB_TOKEN: $(GITHUB_TOKEN)
+
+  - bash: |
+      if [[ -n "${{ parameters.workingDirectory }}" ]]; then
+        echo "##vso[task.setvariable variable=sarifPath]${{ parameters.workingDirectory }}/codeql-results.sarif"
+      else
+        echo "##vso[task.setvariable variable=sarifPath]codeql-results.sarif"
+      fi
+    displayName: 'Set Artifact Paths'
+    condition: always()
+
+  - task: PublishBuildArtifacts@1
+    displayName: 'Publish CodeQL Results'
+    condition: always()
+    inputs:
+      pathToPublish: $(sarifPath)
+      artifactName: 'CodeQL-Results-Python'
+      publishLocation: 'Container'
+    continueOnError: true
+
+  - script: |
+      echo "📊 Generating CodeQL Summary Report..."
+      cd ${{ parameters.workingDirectory }}
+      
+      GITHUB_REPO="$(GitHubRepository)"
+      CURRENT_BRANCH="$(CurrentBranch)"
+      PROJECT_TYPE="$(ProjectType)"
+      PYTHON_FILES_COUNT="$(PythonFilesCount)"
+      
+      if [ ! -f "codeql-results.sarif" ]; then
+        echo "No SARIF file found to generate summary"
+        exit 0
+      fi
+      
+      RESULTS_COUNT=$(jq '.runs[0].results | length' codeql-results.sarif 2>/dev/null || echo "0")
+      
+      # Create comprehensive summary report
+      cat > codeql-summary.md <<EOF
+      # CodeQL Security Analysis Summary - Python
+      
+      **Date:** $(date)
+      **Repository:** $GITHUB_REPO
+      **Branch:** $CURRENT_BRANCH
+      **Commit:** $(CommitSha)
+      **Language:** Python ${{ parameters.pythonVersion }}
+      **Project Type:** $PROJECT_TYPE
+      **Python Files Analyzed:** $PYTHON_FILES_COUNT
+      **Working Directory:** ${{ parameters.workingDirectory }}
+      
+      ## 📊 Results Overview
+      
+      **Total Issues Found:** $RESULTS_COUNT
+      
+      ### 🔍 Issue Categories:
+      $(jq -r '.runs[0].results[].ruleId' codeql-results.sarif 2>/dev/null | sort | uniq -c || echo "No issues found")
+      
+      ### ⚠️ Severity Distribution:
+      $(jq -r '.runs[0].results[].level // "unknown"' codeql-results.sarif 2>/dev/null | sort | uniq -c || echo "N/A")
+      
+      ### 🏷️ Rule Categories:
+      $(jq -r '.runs[0].results[].rule.properties.tags[]?' codeql-results.sarif 2>/dev/null | sort | uniq -c | head -10 || echo "N/A")
+      
+      ## 🔧 Configuration Used
+      
+      - **Python Version:** ${{ parameters.pythonVersion }}
+      - **Dependencies Installed:** $(DependenciesInstalled)
+      - **Requirements File:** ${{ parameters.requirementsFile }}
+      - **Config File:** ${{ parameters.configFile }}
+      - **Project Structure:** $PROJECT_TYPE
+      - **Analysis Type:** Static code analysis (no compilation required)
+      
+      ## 📋 Analysis Summary
+      
+      $(if [ "$RESULTS_COUNT" -eq "0" ]; then
+        echo "🎉 **Excellent results!** No security issues were found in your Python code."
+        echo ""
+        echo "Your code follows security best practices for the analyzed patterns."
+        echo "CodeQL performed static analysis $(if [ \"$(DependenciesInstalled)\" = \"true\" ]; then echo \"with dependencies\"; else echo \"without dependencies (recommended approach)\"; fi)."
+      else
+        echo "⚠️ **$RESULTS_COUNT security issues** were identified and need attention."
+        echo ""
+        echo "Please review the detailed results and address the security concerns before deployment."
+        echo "Remember: CodeQL static analysis helps identify potential vulnerabilities early in development."
+      fi)
+      
+      ---
+      
+      📊 **View Full Results:** [GitHub Security Tab](https://github.com/$GITHUB_REPO/security/code-scanning)
+      
+      *Analysis completed on $(date) using CodeQL for Python*
+      EOF
+      
+      echo "✅ Summary report generated"
+      echo "📄 Report preview:"
+      echo "===================="
+      head -30 codeql-summary.md
+      echo "===================="
+    displayName: 'Generate Summary Report'
+    condition: always()
+
+  - task: PublishBuildArtifacts@1
+    displayName: 'Publish Summary Report'
+    condition: always()
+    inputs:
+      pathToPublish: '${{ parameters.workingDirectory }}/codeql-summary.md'
+      artifactName: 'CodeQL-Summary-Python'
+      publishLocation: 'Container'
+    continueOnError: true

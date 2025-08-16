@@ -1,0 +1,29 @@
+parameters:
+  WORKING_DIRECTORY: ""
+  NEXUS_REPO: ""
+  NEXUS_USERNAME: ""
+  NEXUS_PASSWORD: ""
+  NEXUS_URL: ""
+  NEXUS_GROUP_ID: ""
+  NEXUS_FOLDER: ""
+  VERSION: ""
+  NEXUS_SUFFIX: ""
+  ANDROID_FILE_BUILD: ""
+  NAME_FILE: ""
+  NEXUS_EXTENSION: ""
+
+steps:
+  - bash: |
+      
+      curl -u "$(NEXUS_USERNAME):$(NEXUS_PASSWORD)" --location "${{ parameters.NEXUS_URL }}service/rest/v1/components?repository=${{ parameters.NEXUS_REPO }}" \
+        --header "accept: application/json" \
+        --header "Content-Type: multipart/form-data" \
+        --form "maven2.groupId=${{ parameters.NEXUS_GROUP_ID }}" \
+        --form "maven2.artifactId=${{ parameters.NEXUS_FOLDER }}" \
+        --form "maven2.version=${{ parameters.VERSION }}" \
+        --form "maven2.asset1=@${{ parameters.NAME_FILE }}" \
+        --form "maven2.asset1.extension=${{ parameters.NEXUS_EXTENSION }}"
+
+      #curl -u "$(NEXUS_USERNAME):$(NEXUS_PASSWORD)" --upload-file $archivoAAR '${{ parameters.NEXUS_URL }}repository/${{ parameters.NEXUS_REPO }}/${{ parameters.NEXUS_GROUP_ID }}/${{ parameters.NEXUS_FOLDER }}/${{ parameters.VERSION }}/'
+      
+    displayName: "Upload Nexus Artifact"

@@ -1,0 +1,21 @@
+parameters:
+  SONAR_TOX_ENV: ''
+
+steps:
+- task: Cache@2
+  inputs:
+    key: '"tox" | "$(TOX_ENV)" | "$(Agent.OS)" | pdm.lock'
+    restoreKeys: |
+      "tox" | "$(TOX_ENV)" | "$(Agent.OS)"
+      "tox" | "$(TOX_ENV)"
+      "tox"
+    path: $(Build.SourcesDirectory)/.tox
+  displayName: Cache tox virtual environments
+- script: |
+    pdm run tox -e "$(TOX_ENV)"
+  env:
+    TEST_RUN_TITLE: 'Python $(PYTHON_VERSION)'
+  displayName: Run tox tests
+- publish:  $(Build.SourcesDirectory)/coverage.xml
+  artifact: 'COVERAGE'
+  condition: and(succeeded(), eq(variables.TOX_ENV, '${{ parameters.SONAR_TOX_ENV }}'))

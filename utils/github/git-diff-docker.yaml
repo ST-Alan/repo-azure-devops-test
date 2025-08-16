@@ -1,0 +1,27 @@
+parameters:
+  SOURCE_BRANCH: ''
+  TARGET_BRANCH: ''
+  WORKING_DIR: ''
+
+steps:
+  - script: |
+      echo "SOURCE_BRANCH: ${{ parameters.SOURCE_BRANCH }}"
+      echo "TARGET_BRANCH: ${{ parameters.TARGET_BRANCH }}"
+
+      # Asegúrate de que las ramas existan y estén actualizadas
+      git fetch origin
+      git checkout "${{ parameters.TARGET_BRANCH }}"
+      git checkout "${{ parameters.SOURCE_BRANCH }}"
+      
+      # Detectar cambios en la carpeta especificada
+      if git diff ${{ parameters.SOURCE_BRANCH }} ${{ parameters.TARGET_BRANCH }} -- ${{ parameters.WORKING_DIR }}/ | grep -q .; then
+        echo "Hay cambios en la carpeta ${{ parameters.WORKING_DIR }}"
+        echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_DOCKER;isOutput=true]true"
+        #echo $(DetectChanges.EXISTE_CAMBIOS_DOCKER)
+      else
+        echo "No hay cambios en la carpeta ${{ parameters.WORKING_DIR }}"
+        echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_DOCKER;isOutput=true]false"
+        #echo $(EXISTE_CAMBIOS_DOCKER)
+      fi
+    displayName: 'Detect changes in Docker directory'
+    name: DetectChangesDocker

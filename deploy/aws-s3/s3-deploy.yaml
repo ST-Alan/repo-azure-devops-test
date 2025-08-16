@@ -1,0 +1,47 @@
+parameters:
+  AWS_SESSION_TOKEN: ''
+  AWS_ACCESS_KEY_ID: ''
+  AWS_SECRET_ACCESS_KEY: ''
+  AWS_REGION: ''
+  S3_PATH: ''
+  S3_BUCKET: ''
+
+steps:
+  - script: |
+      aws sts get-caller-identity
+      # Obtiene de openapi.yaml el ID del API
+      idApi=$(cat dist/openapi.yaml | yq eval '.info["x-rimac-catalog-api-id"]' -)
+
+      # Pinta el ID del API obtenido
+      echo "El idApi encontrado es: ${idApi}"
+
+      # Verifica si se encontró el ID del API
+      if [ -z "$idApi" ]; then
+        echo "No se encontró el ID del API"
+        exit 1
+      fi
+
+      # Mueve el archivo openapi.yaml a un nuevo nombre basado en el ID del API
+      mv ./dist/openapi.yaml ./dist/${idApi}.yaml
+
+      # Captura y Pinta las propiedades del archivo sonar-project.properties
+      projectKey=$(grep "^sonar.projectKey=" sonar-project.properties | cut -d'=' -f2)
+      projectName=$(grep "^sonar.projectName=" sonar-project.properties | cut -d'=' -f2)
+      repositoryURL=$(System.pullRequest.sourceRepositoryUri)
+      buildURL=$(Build.BuildUri)
+      echo "El sonar.projectKey encontrado es: $projectKey"
+      echo "El sonar.projectName encontrado es: $projectName"
+      echo "El repositoryURL encontrado es: $repositoryURL"
+      echo "El buildURL encontrado es: $buildURL"
+
+      # Copia el archivo openapi renombrado al directorio de artefactos
+      mkdir $(Build.ArtifactStagingDirectory)/nexus-artifact
+      cp ./dist/${idApi}.yaml $(Build.ArtifactStagingDirectory)/nexus-artifact
+
+      # Sube el archivo al bucket de S3
+      aws s3 cp dist/${idApi}.yaml s3://${{ parameters.S3_BUCKET }}/${{ parameters.S3_PATH }}/${idApi}.yaml --metadata "sonarProject=${projectKey},projectName=${projectName},buildURL=${buildURL},repositoryUrl=${repositoryURL}"
+    displayName: Deploy AWS S3
+    env:
+      AWS_SESSION_TOKEN: ${{ parameters.AWS_SESSION_TOKEN }}
+      AWS_ACCESS_KEY_ID: '${{ parameters.AWS_ACCESS_KEY_ID }}'
+      AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}

@@ -1,0 +1,95 @@
+parameters:
+  - name: PYTHON_VERSION
+    type: string
+    default: ''
+  - name: PDM_VERSION
+    type: string
+    default: ''
+  - name: PDM_USE_VENV
+    type: boolean
+    default: true
+  - name: PDM_VENV_IN_PROJECT
+    type: boolean
+    default: true
+  - name: PDM_VENV_WITH_PIP
+    type: boolean
+    default: false
+  - name: PDM_CHECK_UPDATE
+    type: boolean
+    default: false
+  - name: PDM_INSTALL_PLUGINS
+    type: boolean
+    default: false
+  - name: PDM_INSTALL_PLUGINS_CUSTOM_SCRIPT
+    type: string
+    default: ''
+  - name: PDM_INSTALL_DEPENDENCY_GROUPS
+    type: string
+    default: ''
+  - name: PDM_INSTALL_USE_SYNC
+    type: boolean
+    default: true
+
+steps:
+  - ${{ if ne(parameters.PYTHON_VERSION, '') }}:
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: '${{ parameters.PYTHON_VERSION }}'
+        addToPath: true
+      displayName: 'Setup Python ${{ parameters.PYTHON_VERSION }}'
+  - script: |
+      echo "Checking pip installation..."
+      if pip --version; then
+        echo "Pip is installed and ready."
+      else
+        echo "##vso[task.logissue type=error;]pip is not available. Check the error message above to fix the problem."
+        echo "##vso[task.complete result=Failed;]"
+      fi
+    displayName: Check pip installation
+  - script: |
+      echo "##vso[task.setvariable variable=PDM_USE_VENV]${{ lower(parameters.PDM_USE_VENV) }}"
+      echo "##vso[task.setvariable variable=PDM_VENV_IN_PROJECT]${{ lower(parameters.PDM_VENV_IN_PROJECT) }}"
+      echo "##vso[task.setvariable variable=PDM_VENV_WITH_PIP]${{ lower(parameters.PDM_VENV_WITH_PIP) }}"
+      echo "##vso[task.setvariable variable=PDM_CHECK_UPDATE]${{ lower(parameters.PDM_CHECK_UPDATE) }}"
+      echo "##vso[task.setvariable variable=VIRTUAL_ENV]"
+    displayName: Set PDM environment variables
+  - script: |
+      python -m pip install --upgrade pip
+    displayName: Upgrade pip
+  - script: |
+      if [ -z "$PDM_VERSION" ]; then
+        echo "Installing latest PDM version"
+        pip install pdm
+      else
+        echo "Installing PDM version $PDM_VERSION"
+        pip install "pdm==$PDM_VERSION"
+      fi
+    env:
+      PDM_VERSION: '${{ parameters.PDM_VERSION }}'
+    displayName: Install PDM
+  - ${{ if eq(parameters.PDM_USE_VENV, true) }}:
+    - script: | 
+        pdm info
+      displayName: Ensure virtual environment is created
+    - script: |
+        echo "##vso[task.setvariable variable=VIRTUAL_ENV]$(dirname "$(dirname "$(pdm info --python)")")"
+        echo "##vso[task.prependpath]$(dirname "$(pdm info --python)")"
+      displayName: Load virtual environment
+  - ${{ if eq(parameters.PDM_INSTALL_PLUGINS, true) }}:
+    - ${{ if ne(parameters.PDM_INSTALL_PLUGINS_CUSTOM_SCRIPT, '') }}:
+      - script: |
+          ${{ parameters.PDM_INSTALL_PLUGINS_CUSTOM_SCRIPT }}
+        displayName: Install PDM plugins
+    - ${{ else }}:
+      - script: |
+          pdm install --plugins
+        displayName: Install PDM plugins
+  - ${{ if ne(parameters.PDM_INSTALL_DEPENDENCY_GROUPS, '') }}:
+    - ${{ if eq(parameters.PDM_INSTALL_USE_SYNC, true) }}:
+      - script: |
+          pdm sync -dG "${{ parameters.PDM_INSTALL_DEPENDENCY_GROUPS }}"
+        displayName: Install PDM groups
+    - ${{ else }}:
+      - script: |
+          pdm install -dG "${{ parameters.PDM_INSTALL_DEPENDENCY_GROUPS }}"
+        displayName: Install PDM groups

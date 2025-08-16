@@ -1,0 +1,88 @@
+parameters:
+  SOURCE_BRANCH: ''
+  TARGET_BRANCH: ''
+  WORKING_DIR: []
+#  STEP_NAME: ''
+
+steps:
+  - script: |
+      echo "SOURCE_BRANCH: ${{ parameters.SOURCE_BRANCH }}"
+      echo "TARGET_BRANCH: ${{ parameters.TARGET_BRANCH }}"
+
+      # Asegúrate de que las ramas existan y estén actualizadas
+      git fetch origin
+      git checkout "${{ parameters.TARGET_BRANCH }}"
+      git checkout "${{ parameters.SOURCE_BRANCH }}"
+
+      for dir in ${{ join(' ', parameters.WORKING_DIR) }}; do
+        echo "Procesando carpeta: $dir"
+        STEP_NAME="${{ parameters.STEP_NAME }}"
+        # Detectar cambios en la carpeta especificada
+        if git diff ${{ parameters.SOURCE_BRANCH }} ${{ parameters.TARGET_BRANCH }} -- $dir/ | grep -q .; then
+          echo "Hay cambios en la carpeta $dir"
+          echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_${STEP_NAME};isOutput=true]true"
+        else
+          echo "No hay cambios en la carpeta $dir"
+          echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_${STEP_NAME};isOutput=true]false"
+        fi
+      done
+#      # Detectar cambios en la carpeta especificada
+#      if git diff ${{ parameters.SOURCE_BRANCH }} ${{ parameters.TARGET_BRANCH }} -- ${{ parameters.WORKING_DIR }} | grep -q .; then
+#        echo "Hay cambios en la carpeta ${{ parameters.WORKING_DIR }}"
+#        echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_${{ parameters.STEP_NAME }};isOutput=true]true"
+#      else
+#        echo "No hay cambios en la carpeta ${{ parameters.WORKING_DIR }}"
+#        echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_${{ parameters.STEP_NAME }};isOutput=true]false"
+#      fi
+    displayName: 'Detect changes in directory'
+    name: DetectChanges
+
+
+  #   job: ExampleJob
+  # steps:
+  # - script: |
+  #     echo "Estableciendo la variable booleana..."
+  #     echo "##vso[task.setvariable variable=myBoolean;isOutput=true]true"
+  #   displayName: 'Step 1: Establecer variable booleana'
+ 
+  # - script: |
+  #     if [ "$(myBoolean)" == "true" ]; then
+  #       echo "La variable booleana es verdadera, ejecutando comandos..."
+  #       # Aquí puedes agregar los comandos que deseas ejecutar
+  #       echo "Comando 1"
+  #       echo "Comando 2"
+  #     else
+  #       echo "La variable booleana es falsa, ejecutando otros comandos..."
+  #       # Aquí puedes agregar otros comandos
+  #       echo "Comando A"
+  #       echo "Comando B"
+  #     fi
+  #   displayName: 'Step 2: Usar variable booleana'
+  #   condition: succeeded()
+
+    # steps:
+#   - script: |
+#       echo "SOURCE_BRANCH: ${{ parameters.SOURCE_BRANCH }}"
+#       echo "TARGET_BRANCH: ${{ parameters.TARGET_BRANCH }}"
+
+#       git checkout "${{ parameters.TARGET_BRANCH }}"
+#       git checkout "${{ parameters.SOURCE_BRANCH }}"
+      
+#       if git diff ${{ parameters.SOURCE_BRANCH }} ${{ parameters.TARGET_BRANCH }} -- ${{ parameters.WORKING_DIR }} | grep -q .; then
+#         echo "Hay cambios en la carpeta ${{ parameters.WORKING_DIR }}"
+#         echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_DOCKER;isOutput=true]true"
+#       else
+#         echo "No hay cambios en la carpeta ${{ parameters.WORKING_DIR }}"
+#         echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_DOCKER;isOutput=true]false"
+#       fi
+#     displayName: 'Detect changes Git diff'
+#     name: DetectChanges
+
+
+# if git diff ${{ parameters.SOURCE_BRANCH }} ${{ parameters.TARGET_BRANCH }} -- ${{ parameters.WORKING_DIR }} | grep -q .; then
+        #   echo "Hay cambios en la carpeta ${{ parameters.WORKING_DIR }}"
+        #   echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_DOCKER;isOutput=true]true"
+        # else
+        #   echo "No hay cambios en la carpeta ${{ parameters.WORKING_DIR }}"
+        #   echo "##vso[task.setvariable variable=EXISTE_CAMBIOS_DOCKER;isOutput=true]false"
+        # fi

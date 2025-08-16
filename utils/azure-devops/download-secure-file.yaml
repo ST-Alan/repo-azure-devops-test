@@ -1,0 +1,8 @@
+parameters:
+  SECURE_FILE: ''
+
+steps:
+  - task: DownloadSecureFile@1
+    inputs:
+      secureFile: ${{ parameters.SECURE_FILE }}
+    displayName: 'Download Secure File'

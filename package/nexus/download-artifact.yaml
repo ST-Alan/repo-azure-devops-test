@@ -1,0 +1,12 @@
+parameters:
+  NEXUS_USERNAME: ""
+  NEXUS_PASSWORD: ""
+  NEXUS_URL: ""  
+  NEXUS_DIRECTORY: ''
+  NEXUS_FILENAME: ''
+
+steps:
+  - bash: |
+      curl -u ${{ parameters.NEXUS_USERNAME }}:${{ parameters.NEXUS_PASSWORD }} -o my-downloaded-artifact.zip --location \
+        '${{ parameters.NEXUS_URL }}/service/rest/v1/search/assets/download?repository=raw-snapshots&group=${{ parameters.NEXUS_DIRECTORY }}&name=${{ parameters.NEXUS_FILENAME }}'
+    displayName: 'Download Nexus Artifact'

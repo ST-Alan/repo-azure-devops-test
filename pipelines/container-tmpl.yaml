@@ -1,0 +1,475 @@
+parameters:
+  FILE_NAME_ENV: '.env'
+  DOCKER_IMAGE_NAME: ''
+  TF_PROVIDER: 'aws'
+  TF_VERSION: 'latest'
+  DIRECTORIES_INSTALL: [ '.' ]
+  DIRECTORIES_BUILD: []
+  DIRECTORIES_DEPLOY: [ '.' ]
+  #  EXEC_SONAR: true
+  JIRA_TRANSITION_STATE: 'Done'
+  SMTP_EMAIL_RECIVERS: ''
+  MERGE_TYPE: 'merge'
+
+stages:
+- stage: Initial_Notification_CI
+  jobs:
+  - job: Email
+    pool:
+      name: Azure Pipelines
+      vmImage: 'windows-latest'
+      demands:
+        - agent-name -equals dso
+    steps:
+    - checkout: none
+    - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+      - script: echo $(Build.Reason)
+      - template: ../notification/email.yaml
+        parameters:
+          SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+          SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+          SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+          SMTP_PASSWORD: $(SMTP_PASSWORD)
+          SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:Initial'
+          SMTP_BODY: |
+            Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+            Pipeline status:$(Agent.JobStatus)
+            Repo name:$(Build.Repository.Name)
+            Origin branch:$(Build.SourceBranchName)
+            Build number:$(Build.BuildNumber)
+          SMTP_ADD_ATTACHMENT: false
+    - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+      - script: echo $(Build.Reason)
+      - template: ../notification/email.yaml
+        parameters:
+          SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+          SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+          SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+          SMTP_PASSWORD: $(SMTP_PASSWORD)
+          SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:Initial'
+          SMTP_BODY: |
+            Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+            Pipeline status:$(Agent.JobStatus)
+            Repo name:$(Build.Repository.Name)
+            Origin branch:$(System.PullRequest.SourceBranch)
+            Build number:$(Build.BuildNumber)
+          SMTP_ADD_ATTACHMENT: false
+
+#- stage: CI_Checkmarx
+#  dependsOn: Initial_Notification_CI
+#  jobs:
+#  - job: Continuous_Integration_Checkmarx
+#    steps:
+#    - template: ../tests/sast/checkmarx/checkmarx.yaml
+#      parameters:
+#        ADITIONAL_PARAMETERS: $(CHECKMARX_ADDITIONAL_PARAMS)
+
+- ${{ each dep_ci in parameters.deploys }}:
+  - stage: CI_${{ dep_ci.environment }}
+    displayName: 'CI ${{ dep_ci.environment }}'
+    dependsOn: Initial_Notification_CI
+    condition: and(succeeded('Initial_Notification_CI'), eq(variables['System.PullRequest.TargetBranch'], '${{ dep_ci.branch }}'))
+    variables:
+      - name: DetectChanges
+        value: $[ dependencies.CI_${{ dep_ci.environment }}.outputs['GitDif.DetectChanges'] ]
+      - group: ${{ dep_ci.library }}
+      
+    jobs:
+    - job: Continuous_Integration
+      pool:
+        demands:
+          - agent-name -equals dso
+      steps:
+      - checkout: self
+        fetchDepth: 0
+      - template: ../utils/github/get-all-commits-pr.yaml
+        parameters:
+          GITHUB_API_URL: $(GITHUB_API_URL)
+          GITHUB_TOKEN: $(GITHUB_TOKEN)
+      - template: '../utils/jira/validate-hu.yaml'
+        parameters:
+          GITHUB_API_URL: $(GITHUB_API_URL)
+          GITHUB_TOKEN: $(GITHUB_TOKEN)
+          JIRA_API_URL: $(JIRA_API_URL)
+          JIRA_TOKEN: $(JIRA_TOKEN)
+      - template: '../utils/jira/get-jira-project-key.yaml'
+        parameters:
+          GITHUB_API_URL: $(GITHUB_API_URL)
+          GITHUB_TOKEN: $(GITHUB_TOKEN)
+      # Security
+      - template: '../secrets/yelp/detect-secrets.yaml'
+        parameters:
+          FILES_TO_EXCLUDE: ${{ parameters.YELP_FILES_TO_EXCLUDE }}
+      #- template: ../tests/sast/checkmarx/checkmarx.yaml
+      - template: ../utils/github/git-diff-docker.yaml
+        parameters:
+          SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
+          TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+          WORKING_DIR: "docker"
+      - template: ../utils/github/git-diff-terraform.yaml
+        parameters:
+          SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
+          TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+          WORKING_DIR: "terraform"
+#          NAME_STEP: "Docker"
+          
+      - template: ../deploy/docker/build.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesDocker.EXISTE_CAMBIOS_DOCKER)
+          DOCKER_IMAGE_NAME: ${{ parameters.DOCKER_IMAGE_NAME }}
+          WORKING_DIR: '$(System.DefaultWorkingDirectory)/docker'
+
+#      - template: ../utils/github/git-diff.yaml
+#        parameters:
+#          SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
+#          TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+#          WORKING_DIR: "terraform/"
+#          NAME_STEP: "Terraform"
+
+#      - script: |
+#          echo "Cambios en Docker: $(DetectChangesDocker.EXISTE_CAMBIOS_DOCKER)"
+#          echo "Cambios en Terraform: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)"
+
+      # Terraform Install
+      - template: ../iac/terraform/install/install.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+          TF_VERSION: ${{ parameters.TF_VERSION }}
+          WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+      # Terraform Prepare Backend
+      - template: ../iac/terraform/init/backend.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+          TF_PROVIDER: ${{ parameters.TF_PROVIDER }}
+          TF_BUCKET: $(TF_BUCKET)
+          TF_PROYECTO: $(Build.Repository.Name)
+          TF_AMBIENTE: ${{ dep_ci.environment }}
+          TF_REGION: $(TF_REGION)
+          TF_DYNAMO: $(TF_DYNAMO)
+          AWS_REGION: $(AWS_REGION)
+          WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+      # Terraform Init
+      - template: ../iac/terraform/init/init.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+          TF_PROVIDER: ${{ parameters.TF_PROVIDER }}
+          TF_BUCKET: $(TF_BUCKET)
+          TF_PROYECTO: $(Build.Repository.Name)
+          TF_AMBIENTE: ${{ dep_ci.environment }}
+          AWS_ACCESS_KEY_ID: $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY)
+          AWS_SECRET_ACCESS_KEY: $(ACCOUNT_CT_DEVSECOPS_SECRETKEY)
+          WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+      # Terraform Validate
+      - template: ../iac/terraform/validate/validate.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+          TF_PROVIDER: ${{ parameters.TF_PROVIDER }}
+          TF_AMBIENTE: ${{ dep_ci.environment }}
+          WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+      # TFLint Install
+      - template: ../iac/terraform/tflint/install.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+      # TFLint Initialize
+      - template: ../iac/terraform/tflint/initialize.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+          TF_PROVIDER: ${{ parameters.TF_PROVIDER  }}
+      # TFLint Execute
+      - template: ../iac/terraform/tflint/execute.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+      # Show TFLint Results
+      - template: ../iac/terraform/tflint/results.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+      # Terraform Plan
+      - template: ../iac/terraform/plan/plan.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+          TF_AMBIENTE: ${{ dep_ci.environment }} 
+          WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+
+          
+      # # install OPA 
+      # - template: ../iac/terraform/opa/install.yaml
+      # get OPA Policies
+      - template: ../iac/terraform/opa/get-policies.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+          NEXUS_IAC_USERNAME: $(NEXUS_IAC_USERNAME) 
+          NEXUS_IAC_PASSWORD: $(NEXUS_IAC_PASSWORD) 
+          WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+      # OPA Execute
+      - template: ../iac/terraform/opa/run-opa.yaml
+        parameters:
+          EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+          TF_AMBIENTE: ${{ dep_ci.environment }}  
+          WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+          NEXUS_IAC_USERNAME: $(NEXUS_IAC_USERNAME) 
+          NEXUS_IAC_PASSWORD: $(NEXUS_IAC_PASSWORD) 
+      - template: ../tests/sast/sonarcloud/sonarcloud.yaml
+        parameters:
+          DISABLE_BB: true
+
+- stage: Final_Notification_CI
+  dependsOn:
+  - ${{ each dep_notification_ci in parameters.deploys }}:
+    - CI_${{ dep_notification_ci.environment }}
+  condition: always()
+  jobs:
+  - job: Email
+    pool:
+      name: Azure Pipelines
+      vmImage: 'windows-latest'
+      demands:
+        - agent-name -equals dso
+    steps:
+    - checkout: none
+    - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+      - script: echo $(Build.Reason)
+      - template: ../notification/email.yaml
+        parameters:
+          SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+          SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+          SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+          SMTP_PASSWORD: $(SMTP_PASSWORD)
+          SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+          SMTP_BODY: |
+            Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+            Pipeline status:$(Agent.JobStatus)
+            Repo name:$(Build.Repository.Name)
+            Origin branch:$(Build.SourceBranchName)
+            Build number:$(Build.BuildNumber)
+          SMTP_ADD_ATTACHMENT: true
+    - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+      - script: echo $(Build.Reason)
+      - template: ../notification/email.yaml
+        parameters:
+          SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+          SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+          SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+          SMTP_PASSWORD: $(SMTP_PASSWORD)
+          SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+          SMTP_BODY: |
+            Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+            Pipeline status:$(Agent.JobStatus)
+            Repo name:$(Build.Repository.Name)
+            Origin branch:$(System.PullRequest.SourceBranch)
+            Build number:$(Build.BuildNumber)
+          SMTP_ADD_ATTACHMENT: true
+
+- ${{ each dep_cd in parameters.deploys }}:
+  - stage: Deploy_${{ dep_cd.environment }}
+    displayName: 'Deploy ${{ dep_cd.environment }}'
+    dependsOn:
+    - Final_Notification_CI
+    - ${{ each dep in parameters.deploys }}:
+      - CI_${{ dep_cd.environment }}
+    condition: and(succeeded('Final_Notification_CI','CI_${{ dep_cd.environment }}'), eq(variables['System.PullRequest.TargetBranch'], '${{ dep_cd.branch }}'))
+    variables:
+    - group: ${{ dep_cd.library }}
+    - name: CURRENT_DATE
+      value: $[ format('{0:yyyy}-{0:MM}-{0:dd}', pipeline.startTime) ]
+    jobs:
+    - deployment:
+      pool:
+        demands:
+          - agent-name -equals dso
+      displayName: 'Deploying App'
+      environment: ${{ dep_cd.environment }}
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+            - checkout: self
+              persistCredentials: true
+
+            - template: ../utils/azure-devops/download-pipeline-artifact.yaml
+              parameters:
+                ARTIFACT_NAME: 'AllCommitsMessages'
+                TARGET_PATH: '$(System.DefaultWorkingDirectory)'
+
+            - template: '../utils/jira/get-jira-project-key.yaml'
+              parameters:
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+
+            - template: '../utils/github/validate-code-review.yaml'
+              parameters:
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+                TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+
+            - template: ../versioning/git/calculate-semantic-version.yaml
+              parameters:
+                JIRA_TOKEN: $(JIRA_TOKEN)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                JIRA_API_URL: $(JIRA_API_URL)
+                JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+
+            - template: ../versioning/jira/get-jira-issues.yaml
+              parameters:
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+                JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+
+            - template: ../utils/github/git-diff-docker.yaml
+              parameters:
+                SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
+                TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+                WORKING_DIR: "docker"
+            - template: ../utils/github/git-diff-terraform.yaml
+              parameters:
+                SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
+                TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+                WORKING_DIR: "terraform"
+
+            - template: ../deploy/docker/build.yaml
+              parameters:
+                EXECUTE_STEP: $(DetectChangesDocker.EXISTE_CAMBIOS_DOCKER)
+                DOCKER_IMAGE_NAME: ${{ parameters.DOCKER_IMAGE_NAME }}
+                WORKING_DIR: '$(System.DefaultWorkingDirectory)/docker'
+
+            - template: ../utils/aws/aws-temp-login.yaml
+              parameters:
+                AWS_ACCESS_KEY_ID: $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY)
+                AWS_SECRET_ACCESS_KEY: $(ACCOUNT_CT_DEVSECOPS_SECRETKEY)
+                AWS_ACCOUNT: $(AWS_ACCOUNT_NUMBER)
+                AWS_ROLE_BY_ACCOUNT: $(AWS_ROLE)
+                ENVIRONMENT_STAGE: ${{ dep_cd.stage }}
+
+            - template: ../deploy/docker/publish.yaml
+              parameters:
+                EXECUTE_STEP: $(DetectChangesDocker.EXISTE_CAMBIOS_DOCKER)
+                DOCKER_IMAGE_NAME: ${{ parameters.DOCKER_IMAGE_NAME }}
+                AWS_ACCESS_KEY_ID: $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY)
+                AWS_SECRET_ACCESS_KEY: $(ACCOUNT_CT_DEVSECOPS_SECRETKEY)
+                AWS_ECR_REPOSITORY: ${{ dep_cd.ECR_REPOSITORY }}
+                AWS_REGION: $(AWS_REGION)
+                WORKING_DIR: '$(System.DefaultWorkingDirectory)/docker'
+
+#            - template: ../utils/github/git-diff.yaml
+#              parameters:
+#                SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
+#                TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+#                WORKING_DIR: "terraform"
+
+            - template: ../iac/terraform/install/install.yaml
+              parameters:
+                EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+                TF_VERSION: ${{ parameters.TF_VERSION }}
+                WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+
+            - template: ../iac/terraform/init/backend.yaml
+              parameters:
+                EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+                TF_PROVIDER: ${{ parameters.TF_PROVIDER }}
+                TF_BUCKET: $(TF_BUCKET)
+                TF_PROYECTO: $(Build.Repository.Name)
+                TF_AMBIENTE: ${{ dep_cd.environment }}
+                TF_REGION: $(TF_REGION)
+                TF_DYNAMO: $(TF_DYNAMO)
+                AWS_REGION: $(AWS_REGION)
+                WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+
+            - template: ../iac/terraform/init/init.yaml
+              parameters:
+                EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+                TF_PROVIDER: ${{ parameters.TF_PROVIDER }}
+                TF_BUCKET: $(TF_BUCKET)
+                TF_PROYECTO: $(Build.Repository.Name)
+                TF_AMBIENTE: ${{ dep_cd.environment }}
+                AWS_ACCESS_KEY_ID: $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY)
+                AWS_SECRET_ACCESS_KEY: $(ACCOUNT_CT_DEVSECOPS_SECRETKEY)
+                WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+
+            - template: ../iac/terraform/apply/apply.yaml
+              parameters:
+                EXECUTE_STEP: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+                TF_PROVIDER: ${{ parameters.TF_PROVIDER }}
+                TF_AMBIENTE: ${{ dep_cd.environment }}
+                AWS_ACCESS_KEY_ID: $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY)
+                AWS_SECRET_ACCESS_KEY: $(ACCOUNT_CT_DEVSECOPS_SECRETKEY)
+                WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+
+#            - template: ../deploy/ecs/update-service.yaml
+#              parameters:
+#                EXECUTE_STEP_DOCKER: $(DetectChangesDocker.EXISTE_CAMBIOS_DOCKER)
+#                EXECUTE_STEP_TERRAFORM: $(DetectChangesTerraform.EXISTE_CAMBIOS_TERRAFORM)
+#                AWS_ACCESS_KEY_ID: $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY)
+#                AWS_SECRET_ACCESS_KEY: $(ACCOUNT_CT_DEVSECOPS_SECRETKEY)
+#                WORKING_DIR: '$(System.DefaultWorkingDirectory)/terraform'
+
+            - template: ../versioning/git/approve-github-merge-request.yaml
+              parameters:
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                MERGE_TYPE: ${{ parameters.MERGE_TYPE }}
+
+            - template: ../versioning/git/create-git-tag.yaml
+              parameters:
+                GIT_VERSION_TAG: $(versioning.CALCULATED_VERSION)
+                TAG_SUFFIX: $(NEXUS_SUFFIX)
+
+            - ${{ if eq(dep_cd.environment, 'PROD') }}:
+                - template: ../versioning/jira/create-project-version.yaml
+                  parameters:
+                    JIRA_TOKEN: $(JIRA_TOKEN)
+                    JIRA_API_URL: $(JIRA_API_URL)
+                    JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+                    VERSION_NUMBER: $(versioning.CALCULATED_VERSION)
+                    RELEASE_DATE: $(CURRENT_DATE)
+
+#                      - template: ../versioning/jira/update-issues.yaml
+#                        parameters:
+#                          JIRA_API_URL: $(JIRA_API_URL)
+#                          JIRA_TOKEN: $(JIRA_TOKEN)
+#                          JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+#                          JIRA_ISSUE_KEYS: $(GetIssues.OBTAINED_JIRA_ISSUES)
+#                          JIRA_TRANSITION_STATE: ${{ parameters.JIRA_TRANSITION_STATE }}
+
+                - template: ../versioning/jira/release-project-version.yaml
+                  parameters:
+                    JIRA_TOKEN: $(JIRA_TOKEN)
+                    JIRA_API_URL: $(JIRA_API_URL)
+                    JIRA_PROJECT_VERSION_ID: $(CreateProjectVersion.VERSION_ID)
+                    RELEASE_DATE: $(CURRENT_DATE)
+
+                - template: ../versioning/git/create-release-version.yaml
+                  parameters:
+                    GITHUB_TOKEN: $(GITHUB_TOKEN)
+                    GITHUB_API_URL: $(GITHUB_API_URL)
+                    VERSION: $(versioning.CALCULATED_VERSION)
+                    RELEASE_DATE: $(CURRENT_DATE)
+                    TARGET_BRANCH: ${{ dep_cd.branch }}
+
+  - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+    - stage: Notification_CD_${{ dep_cd.environment }}
+      dependsOn: Deploy_${{ dep_cd.environment }}
+      condition: succeededOrFailed('Deploy_${{ dep_cd.environment }}')
+      jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+        - template: ../notification/email.yaml
+          parameters:
+            SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+            SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+            SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+            SMTP_PASSWORD: $(SMTP_PASSWORD)
+            SMTP_SUBJECT: 'CD | $(System.TeamProject)/$(Build.DefinitionName) | ENV:$(System.PullRequest.targetBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+            SMTP_BODY: |
+              Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+              Pipeline status:$(Agent.JobStatus)
+              Repo name:$(Build.Repository.Name)
+              Origin branch:$(System.PullRequest.SourceBranch)
+              Target branch:$(System.PullRequest.targetBranchName)
+              Build number:$(Build.BuildNumber)
+              Build URI:$(Build.BuildUri)
+            SMTP_ADD_ATTACHMENT: true

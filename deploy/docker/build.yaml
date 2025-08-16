@@ -1,0 +1,13 @@
+parameters:
+  EXECUTE_STEP: true
+  DOCKER_IMAGE_NAME: ''
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+
+steps:
+  - script: |
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        cd ${{ parameters.WORKING_DIR }}
+        docker build -t ${{ parameters.DOCKER_IMAGE_NAME }} .
+      fi
+
+    displayName: 'Docker build'

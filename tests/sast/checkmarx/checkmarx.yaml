@@ -1,0 +1,11 @@
+parameters:
+  ADITIONAL_PARAMETERS: ''
+
+steps:
+  - task: Checkmarx AST@2
+    inputs:
+      CheckmarxService: 'Checkmarx'
+      projectName: '$(Build.Repository.Name)'
+      branchName: '$(Build.SourceBranchName)'
+      tenantName: '$(checkmarx_tenant_name)'
+      additionalParams: '${{ parameters.ADITIONAL_PARAMETERS }}'

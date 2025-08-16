@@ -1,0 +1,43 @@
+parameters:
+  DIRECTORIES_DEPLOY: []
+
+steps:
+  - script: mkdir $(Build.ArtifactStagingDirectory)/nexus-artifact
+    displayName: 'Creating artifact directory'
+
+  - ${{ each dir in parameters.DIRECTORIES_DEPLOY }}:
+      - script: |
+          cd ${{ dir }}
+          echo "Directorio ${{ dir }}"
+          if [[ -d "./.serverless" ]]; then 
+            if [[ "${{ dir }}" =~ "api" ]]; then
+              cp -r "./.serverless/" $(Build.ArtifactStagingDirectory)/nexus-artifact/${{ dir }};
+              if [[ -e "openapi.json" && -e "openapi.yaml" ]]; then
+                cp openapi.json $(Build.ArtifactStagingDirectory)/nexus-artifact/${{ dir }};
+                cp openapi.yaml $(Build.ArtifactStagingDirectory)/nexus-artifact/${{ dir }};
+              fi
+            else
+              cp -r "./.serverless/" $(Build.ArtifactStagingDirectory)/nexus-artifact/;
+            fi
+          fi
+          
+        displayName: 'Copying artifacts ${{ dir }}'
+  
+  - ${{ each dir in parameters.DIRECTORIES_DEPLOY }}:
+      - script: |
+          cd ${{ dir }}
+          echo "Directorio ${{ dir }}"
+
+          ls -la $(Build.ArtifactStagingDirectory)/nexus-artifact/${{ dir }}
+          echo "========================================================="
+          #ls -la $(Build.ArtifactStagingDirectory)/nexus-artifact/api
+        displayName: 'List artifacts ${{ dir }}'
+  
+  - task: ArchiveFiles@2
+    inputs:
+      rootFolderOrFile: '$(Build.ArtifactStagingDirectory)/nexus-artifact/'
+      includeRootFolder: false
+      archiveType: 'zip'
+      archiveFile: '$(Build.ArtifactStagingDirectory)/nexus-artifact.zip'
+      replaceExistingArchive: true
+      verbose: true

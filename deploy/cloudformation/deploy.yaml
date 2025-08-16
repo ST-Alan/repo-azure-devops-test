@@ -1,0 +1,31 @@
+parameters:
+  AWS_SECRET_ACCESS_KEY: ''
+  AWS_SECRET_ACCESS_KEY: ''
+  AWS_SESSION_TOKEN: ''
+  TEMPLATE_FILE: ''
+  STACK_NAME: ''
+  AWS_REGION: ''
+  STAGE: ''
+  EXISTE_TAG: ''
+  NAME_ECR: ''
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+
+steps:
+  - script: |
+      cd ${{ parameters.WORKING_DIR }}
+
+      image_name_tag=""
+
+      aws --debug cloudformation deploy \
+        --template-file ${{ parameters.TEMPLATE_FILE }} \
+        --stack-name ${{ parameters.STACK_NAME }} \
+        --region ${{ parameters.AWS_REGION }} \
+        --force-upload \
+        --no-fail-on-empty-changeset \
+        --parameter-overrides STAGE=${{ parameters.STAGE }} \
+        $( [ "${{ parameters.EXISTE_TAG }}" = "true" ] && echo "ImageECRTag=${{ parameters.NAME_ECR }}" )
+    displayName: "Deploy CloudFormation"
+    env:
+      AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ parameters.AWS_SESSION_TOKEN }}

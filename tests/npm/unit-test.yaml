@@ -1,0 +1,8 @@
+parameters:
+  TIMEOUT_IN_MINUTES: 15
+
+steps:
+  - script: |
+      npm run test
+    displayName: 'NPM Unit Test'
+    timeoutInMinutes: ${{ parameters.TIMEOUT_IN_MINUTES }}

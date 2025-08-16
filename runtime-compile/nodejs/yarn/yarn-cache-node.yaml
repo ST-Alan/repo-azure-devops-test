@@ -1,0 +1,16 @@
+parameters:
+  YARN_CONFIG_CACHE: ''
+  YARN_CLEAN_FORCE: false
+
+steps:
+  - script: yarn cache clean
+    condition: eq(${{ parameters.YARN_CLEAN_FORCE }}, true)
+    displayName: "Yarn clean cache"
+
+  - task: Cache@2
+    inputs:
+      key: 'yarn | "$(Agent.OS)" | package.json'
+      restoreKeys: |
+        yarn | "$(Agent.OS)"
+      path: ${{ parameters.YARN_CONFIG_CACHE }}
+    displayName: 'Caching YARN'

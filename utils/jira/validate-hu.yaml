@@ -1,0 +1,87 @@
+parameters:
+  GITHUB_API_URL: ''
+  GITHUB_TOKEN: ''
+  JIRA_API_URL': ''
+  JIRA_TOKEN: ''
+
+steps:
+- script: |
+    prtitle=$(curl -s --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq '.title')
+    echo "Título del PR: $prtitle"
+
+    regexpr='\[([a-zA-Z0-9]+-[0-9]+)\]'
+
+    if [[ $prtitle =~ $regexpr ]]
+    then
+      hupr=${BASH_REMATCH[1]}
+      echo "HU encontrado en título del PR: $hupr"
+      RESULTADO_JIRA_KEY=$(curl -s --location "${{ parameters.JIRA_API_URL }}/issue/$hupr" --header 'Accept: application/json' --header 'Authorization: Basic ${{ parameters.JIRA_TOKEN }}')
+      
+      RESULTADO_JIRA_KEY_HU=$(echo "$RESULTADO_JIRA_KEY" | jq -r '.key')
+      RESULTADO_JIRA_KEY_ISSUE_TYPE=$(echo "$RESULTADO_JIRA_KEY" | jq -r '.fields.issuetype.name')
+
+
+
+      if [[ "$RESULTADO_JIRA_KEY_HU" == "$hupr" ]]
+      then
+        echo "##[section]La HU del título del PR existe en Jira: $RESULTADO_JIRA_KEY_HU"
+      else
+        echo "##[error]No existe HU $hupr en Jira."
+        exit 1
+      fi
+
+      ACCEPTED_ISSUE_TYPE=("Historia" "Tarea" "Incidente" "Spike")
+      if [[ " ${ACCEPTED_ISSUE_TYPE[@]} " =~ " $RESULTADO_JIRA_KEY_ISSUE_TYPE " ]]
+      then
+        echo "##[section]La HU $RESULTADO_JIRA_KEY_HU en Jira es de tipo: $RESULTADO_JIRA_KEY_ISSUE_TYPE."
+      else
+        echo "##[error]La HU $RESULTADO_JIRA_KEY_HU en Jira es de tipo: $RESULTADO_JIRA_KEY_ISSUE_TYPE, debe ser de tipo: Historia, Tarea, Incidente, Spike."
+        exit 1
+      fi
+
+    else
+      echo "##[error]No se encontró HU en el título del PR."
+      exit 1
+    fi
+
+
+    #messages=$(curl -s --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/commits?per_page=100' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq '.[].commit.message' | jq -s '.')
+    #IFS=$'\n' read -rd '' -a commit_messages <<< $messages
+    #length=${#commit_messages[@]}
+    #last_index=$((length - 1))
+    #unset commit_messages[0]
+    #unset commit_messages[$last_index]
+
+    exitohucommit=false
+
+    regexcommit='\['"$hupr"'\]'
+
+    #for message in "${commit_messages[@]}"; do
+    while IFS= read -r message
+    do
+      #echo "$message"
+      if [[ $message =~ $regexcommit ]]; then
+          hucommit=${BASH_REMATCH[0]:1:-1}
+          echo "HU $hucommit encontrado en el mesaje del commit: $message"
+          RESULTADO_JIRA_KEY=$(curl -s --location "${{ parameters.JIRA_API_URL }}/issue/$hucommit" --header 'Accept: application/json' --header 'Authorization: Basic ${{ parameters.JIRA_TOKEN }}' | jq -r '.key')
+          if [[ "$RESULTADO_JIRA_KEY" == "$hucommit" ]]
+          then
+            echo "##[section]Existe HU en Jira: $RESULTADO_JIRA_KEY"
+            exitohucommit=true
+            break
+
+          fi
+      else
+        echo "La HU del título del PR $hupr no es igual al mensaje del commit: $message"
+      fi
+      echo "───────"
+    #done
+    done < "all-commits-messages.txt"
+
+    if [[ "$exitohucommit" = false ]]; then
+        echo "##[error]No se encontró al menos una HU en los mensajes de los commits que exista para el tablero de Jira: $hupr."
+        exit 1
+    fi  
+
+  displayName: Validate HU Jira
+  name: ValidateHUJira

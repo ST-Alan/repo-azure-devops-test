@@ -1,0 +1,364 @@
+parameters:
+  WORKING_DIRECTORY: ''
+  JDK_VERSION: 'default'
+  GRADLE_OPTIONS: '-Xmx1024m'
+ # FILE_PATH: ''
+  NEXUS_GROUP_ID: ''
+  NEXUS_FOLDER: ''
+  JIRA_TRANSITION_STATE: 'Done'
+#  EXEC_SONAR: false
+  SMTP_EMAIL_RECIVERS: ''
+  YELP_FILES_TO_EXCLUDE: ''
+  MERGE_TYPE: 'merge'
+
+stages:
+  - stage: Initial_Notification_CI      
+    jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: none
+          - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:Initial'
+                SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(Build.SourceBranchName)
+                    Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: false
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:Initial'
+                SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(System.PullRequest.SourceBranch)
+                    Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: false
+
+#  - stage: CI_Checkmarx
+#    dependsOn: Initial_Notification_CI
+#    jobs:
+#      - job: Continuous_Integration_Checkmarx
+#        steps:
+#          - template: ../tests/sast/checkmarx/checkmarx.yaml
+#            parameters:
+#              ADITIONAL_PARAMETERS: $(CHECKMARX_ADDITIONAL_PARAMS_ANDROID)
+
+  - ${{ each dep_ci in parameters.deploys }}: 
+    - stage: CI_${{ dep_ci.environment }}
+      displayName: 'CI ${{ dep_ci.environment }}'
+      dependsOn: Initial_Notification_CI
+      condition: and(succeeded('Initial_Notification_CI'), eq(variables['System.PullRequest.TargetBranch'], '${{ dep_ci.branch }}'))
+      variables:
+        - group: ${{ dep_ci.library }}
+
+      jobs:
+        - job: Continuous_Integration
+          pool:
+            demands:
+              - agent-name -equals dso
+          steps:
+            - template: ../utils/github/get-all-commits-pr.yaml
+              parameters:
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+            - template: '../utils/jira/validate-hu.yaml'
+              parameters:
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+                JIRA_API_URL: $(JIRA_API_URL)
+                JIRA_TOKEN: $(JIRA_TOKEN)
+            - template: '../utils/jira/get-jira-project-key.yaml'
+              parameters:
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+            - template: '../secrets/yelp/detect-secrets.yaml'
+              parameters:
+                FILES_TO_EXCLUDE: ${{ parameters.YELP_FILES_TO_EXCLUDE }}
+            - template: ../tests/sast/sonarcloud/sonarcloud.yaml
+              parameters:
+                DISABLE_BB: true
+#              parameters:
+#                EXEC_SONAR: ${{ parameters.EXEC_SONAR }}
+
+            - template: ../versioning/git/calculate-semantic-version.yaml
+              parameters:
+                JIRA_TOKEN: $(JIRA_TOKEN)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                JIRA_API_URL: $(JIRA_API_URL)
+                JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+
+            - template: ../utils/replace-tokens.yaml
+              parameters:
+                FILE_SOURCES: |
+                    settings.gradle
+                    build.gradle
+                    ${{ parameters.WORKING_DIRECTORY }}/build.gradle
+                    ${{ parameters.WORKING_DIRECTORY }}/pom.xml
+                ADDITIONAL_VARIABLES: |
+                    NEXUS_URL: '$(NEXUS_URL)/repository/${{ dep_ci.nexus_repository_dependencies }}'
+                    NEXUS_USERNAME: $(NEXUS_USERNAME)
+                    NEXUS_PASSWORD: $(NEXUS_PASSWORD)
+                    CALCULATED_VERSION: $(versioning.CALCULATED_VERSION)
+                    ANDROID_GOOGLE_MAPS_KEY: $(ANDROID_GOOGLE_MAPS_KEY)
+                    ANDROID_REGISTER_KEY: $(ANDROID_REGISTER_KEY)
+                    ANDROID_LIBRARY_ESTARBIEN_ADOBE_ANALYTICS_APP_ID: $(ANDROID_LIBRARY_ESTARBIEN_ADOBE_ANALYTICS_APP_ID)
+                    ANDROID_LIBRARY_ESTARBIEN_X_API_KEY: $(ANDROID_LIBRARY_ESTARBIEN_X_API_KEY)
+                    ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_SOAT: $(ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_SOAT)
+                    ANDROID_LIBRARY_PAGOS_CLIENT_ID_APP: $(ANDROID_LIBRARY_PAGOS_CLIENT_ID_APP)
+                    ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_APP: $(ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_APP)
+                    ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_FLEX: $(ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_FLEX)
+                    ANDROID_LIBRARY_PAGOS_CLIENT_ID_APP_VEH_FLEX: $(ANDROID_LIBRARY_PAGOS_CLIENT_ID_APP_VEH_FLEX)
+                    ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_AMI: $(ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_AMI)
+                    ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_RSA: $(ANDROID_LIBRARY_PAGOS_PUBLIC_KEY_RSA)
+                    IS_PIPELINE_ANDROID_LIBRARY: true
+                SEPARATOR: ':'
+
+            - template: ../runtime-compile/gradle/build.yaml
+              parameters:
+                WORKING_DIRECTORY: ${{ parameters.WORKING_DIRECTORY }}
+                JDK_VERSION: ${{ parameters.JDK_VERSION }}
+                GRADLE_OPTIONS: ${{ parameters.GRADLE_OPTIONS }}
+                TASKS: ${{ dep_ci.build_type }}
+
+            - template: ../package/android/library/locating-files-to-publish.yaml
+              parameters:
+                WORKING_DIRECTORY: ${{ parameters.WORKING_DIRECTORY }}
+                FILE_PATH: $(ANDROID_LIBRARY_PATH)
+                VERSION: $(versioning.CALCULATED_VERSION)
+                ANDROID_FILE_BUILD: $(ANDROID_FILE_BUILD)
+            
+            - template: ../utils/azure-devops/publish-pipeline-artifact.yaml
+              parameters:
+                ARTIFACT_NAME: $(ARTIFACT_NAME_BUILD)
+                TARGET_PATH: $(FILE_PATH_BUILD)
+
+  - stage: Final_Notification_CI
+    dependsOn:
+      - ${{ each dep_notification_ci in parameters.deploys }}:
+        - CI_${{ dep_notification_ci.environment }}
+    condition: always()
+    jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: none
+          - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(Build.SourceBranchName)
+                    Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: true
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(System.PullRequest.SourceBranch)
+                    Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: true
+
+  - ${{ each dep_cd in parameters.deploys }}: 
+    - stage: Deploy_${{ dep_cd.environment }}
+      displayName: 'Deploy ${{ dep_cd.environment }}'
+      dependsOn: 
+      - Final_Notification_CI
+      - ${{ each dep in parameters.deploys }}:
+        - CI_${{ dep_cd.environment }}
+      condition: and(succeeded('Final_Notification_CI','CI_${{ dep_cd.environment }}'), eq(variables['System.PullRequest.TargetBranch'], '${{ dep_cd.branch }}'))
+      variables:
+        - group: ${{ dep_cd.library }}
+        - name: CURRENT_DATE
+          value: $[ format('{0:yyyy}-{0:MM}-{0:dd}', pipeline.startTime) ]
+      jobs:
+        - deployment:          
+          pool:
+            demands:
+              - agent-name -equals dso
+          displayName: 'Deploying App'
+          environment: ${{ dep_cd.environment }}
+          strategy:
+            runOnce:
+              deploy:
+                steps:
+                  - checkout: self
+                    persistCredentials: true
+
+                  - template: ../utils/azure-devops/download-pipeline-artifact.yaml
+                    parameters:
+                      ARTIFACT_NAME: 'AllCommitsMessages'
+                      TARGET_PATH: '$(System.DefaultWorkingDirectory)'
+                      
+                  - template: '../utils/jira/get-jira-project-key.yaml'
+                    parameters:
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+
+                  - template: '../utils/github/validate-code-review.yaml'
+                    parameters:
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+                      TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+
+                  - template: ../versioning/git/calculate-semantic-version.yaml
+                    parameters:
+                      JIRA_TOKEN: $(JIRA_TOKEN)
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      JIRA_API_URL: $(JIRA_API_URL)
+                      JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+
+                  - template: ../versioning/jira/get-jira-issues.yaml
+                    parameters:
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+                      JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+
+                  - template: ../utils/azure-devops/download-pipeline-artifact.yaml
+                    parameters:
+                      ARTIFACT_NAME: '${{ parameters.WORKING_DIRECTORY }}-build'
+                      TARGET_PATH: '$(System.DefaultWorkingDirectory)/${{ parameters.WORKING_DIRECTORY }}-build'
+
+                  - template: ../package/nexus/upload-artifact-maven.yaml
+                    parameters:
+                      WORKING_DIRECTORY: ${{ parameters.WORKING_DIRECTORY }}
+                      NEXUS_REPO: $(NEXUS_REPO)
+                      NEXUS_USERNAME: $(NEXUS_USERNAME)
+                      NEXUS_PASSWORD: $(NEXUS_PASSWORD)
+                      NEXUS_URL: $(NEXUS_URL)  
+                      NEXUS_GROUP_ID: $(ANDROID_NEXUS_GROUP_ID)
+                      NEXUS_FOLDER: '${{ parameters.NEXUS_FOLDER }}'
+                      VERSION: $(versioning.CALCULATED_VERSION)
+                      NEXUS_SUFFIX: $(NEXUS_SUFFIX)
+                      ANDROID_FILE_BUILD: $(ANDROID_FILE_BUILD)
+                      NAME_FILE: '$(System.DefaultWorkingDirectory)/${{ parameters.WORKING_DIRECTORY }}-build/${{ parameters.WORKING_DIRECTORY }}-$(versioning.CALCULATED_VERSION).aar'
+                      NEXUS_EXTENSION: 'aar'
+                  
+                  - template: ../package/nexus/upload-artifact-maven.yaml
+                    parameters:
+                      WORKING_DIRECTORY: ${{ parameters.WORKING_DIRECTORY }}
+                      NEXUS_REPO: $(NEXUS_REPO)
+                      NEXUS_USERNAME: $(NEXUS_USERNAME)
+                      NEXUS_PASSWORD: $(NEXUS_PASSWORD)
+                      NEXUS_URL: $(NEXUS_URL)  
+                      NEXUS_GROUP_ID: $(ANDROID_NEXUS_GROUP_ID)
+                      NEXUS_FOLDER: '${{ parameters.NEXUS_FOLDER }}'
+                      VERSION: $(versioning.CALCULATED_VERSION)
+                      NEXUS_SUFFIX: $(NEXUS_SUFFIX)
+                      ANDROID_FILE_BUILD: $(ANDROID_FILE_BUILD)
+                      NAME_FILE: '$(System.DefaultWorkingDirectory)/${{ parameters.WORKING_DIRECTORY }}-build/${{ parameters.WORKING_DIRECTORY }}-$(versioning.CALCULATED_VERSION).pom'
+                      NEXUS_EXTENSION: 'pom'
+
+                  - template: ../versioning/git/approve-github-merge-request.yaml
+                    parameters:
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      MERGE_TYPE: ${{ parameters.MERGE_TYPE }}
+                  
+                  - template: ../versioning/git/create-git-tag.yaml
+                    parameters:
+                      GIT_VERSION_TAG: $(versioning.CALCULATED_VERSION)
+                      TAG_SUFFIX: $(NEXUS_SUFFIX)
+
+                  - ${{ if eq(dep_cd.environment, 'PROD') }}:
+                      - template: ../versioning/jira/create-project-version.yaml
+                        parameters:
+                          JIRA_TOKEN: $(JIRA_TOKEN)
+                          JIRA_API_URL: $(JIRA_API_URL)
+                          JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+                          VERSION_NUMBER: $(versioning.CALCULATED_VERSION)
+                          RELEASE_DATE: $(CURRENT_DATE)
+                  
+#                      - template: ../versioning/jira/update-issues.yaml
+#                        parameters:
+#                          JIRA_API_URL: $(JIRA_API_URL)
+#                          JIRA_TOKEN: $(JIRA_TOKEN)
+#                          JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+#                          JIRA_ISSUE_KEYS: $(GetIssues.OBTAINED_JIRA_ISSUES)
+#                          JIRA_TRANSITION_STATE: ${{ parameters.JIRA_TRANSITION_STATE }}
+                      - template: ../versioning/jira/release-project-version.yaml
+                        parameters:
+                          JIRA_TOKEN: $(JIRA_TOKEN)
+                          JIRA_API_URL: $(JIRA_API_URL)
+                          JIRA_PROJECT_VERSION_ID: $(CreateProjectVersion.VERSION_ID)
+                          RELEASE_DATE: $(CURRENT_DATE)
+
+                      - template: ../versioning/git/create-release-version.yaml
+                        parameters:
+                          GITHUB_TOKEN: $(GITHUB_TOKEN)
+                          GITHUB_API_URL: $(GITHUB_API_URL)
+                          VERSION: $(versioning.CALCULATED_VERSION)
+                          RELEASE_DATE: $(CURRENT_DATE)
+                          TARGET_BRANCH: ${{ dep_cd.branch }}
+  
+    - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:    
+      - stage: Notification_CD_${{ dep_cd.environment }}
+        dependsOn: Deploy_${{ dep_cd.environment }}
+        condition: succeededOrFailed('Deploy_${{ dep_cd.environment }}')
+        jobs:
+          - job: Email
+            pool:
+              name: Azure Pipelines
+              vmImage: 'windows-latest'
+              demands:
+                - agent-name -equals dso
+            steps:
+              - template: ../notification/email.yaml
+                parameters:
+                  SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                  SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                  SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                  SMTP_PASSWORD: $(SMTP_PASSWORD)
+                  SMTP_SUBJECT: 'CD | $(System.TeamProject)/$(Build.DefinitionName) | ENV:$(System.PullRequest.targetBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                  SMTP_BODY: |
+                      Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                      Pipeline status:$(Agent.JobStatus)
+                      Repo name:$(Build.Repository.Name)
+                      Origin branch:$(System.PullRequest.SourceBranch)
+                      Target branch:$(System.PullRequest.targetBranchName)
+                      Build number:$(Build.BuildNumber)
+                      Build URI:$(Build.BuildUri)
+                  SMTP_ADD_ATTACHMENT: true

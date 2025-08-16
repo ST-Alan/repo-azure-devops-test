@@ -1,0 +1,87 @@
+parameters:
+  AWS_ACCESS_KEY_ID: ''
+  AWS_SECRET_ACCESS_KEY: ''    
+  AWS_REGION: ''
+  AWS_ACCOUNT: ''
+  AWS_ROLE_BY_ACCOUNT: ''
+  DYNAMODB_SEED_DEPLOY: false
+  DIRECTORIES_INSTALL: ['.']
+  DIRECTORIES_BUILD: ['.']
+  DIRECTORIES_DEPLOY: ['.']
+  ENVIRONMENTS: []
+  JIRA_PROJECT_KEY: '' 
+  NODE_VERSION: '18.x'
+  NODE_BLOCK_OLD_VERSION: true
+  NPM_CLEAN_FORCE: false
+  UNIT_TEST_TIMEOUT_MINUTES: 25
+  YELP_FILES_TO_EXCLUDE: 'package-lock.json'
+  SMTP_EMAIL_RECIVERS: ''
+  PACKAGE_VERSION: 'v1'
+
+stages:
+    # The reason of this stage is because the following steps are dynamically generated based on the build reason, so the Azure DevOps template
+    # compiler needs at least one static stage as starting point. 
+  - stage: Start
+    jobs:
+      - job: Start
+        steps:
+          - checkout: none
+          - script: echo "Starting Pipeline..."
+
+    # The reason of this conditional it's because the pipeline needs to trigger different amount of jobs depending of the build reason.
+    # See: https://learn.microsoft.com/en-us/azure/devops/pipelines/build/variables?view=azure-devops&tabs=yaml#build-variables-devops-services
+  - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+    
+    - template: './backend-impl-ci.yaml'
+      parameters:
+        DIRECTORIES_INSTALL: ${{ parameters.DIRECTORIES_INSTALL }}
+        DIRECTORIES_BUILD: ${{ parameters.DIRECTORIES_BUILD }}
+        DIRECTORIES_PACKAGE: ${{ parameters.DIRECTORIES_DEPLOY }}
+        JIRA_PROJECT_KEY: ${{ parameters.JIRA_PROJECT_KEY }} 
+        NODE_VERSION: ${{ parameters.NODE_VERSION }}
+        NODE_BLOCK_OLD_VERSION: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+        NPM_CLEAN_FORCE: ${{ parameters.NPM_CLEAN_FORCE }}
+        UNIT_TEST_TIMEOUT_MINUTES: ${{ parameters.UNIT_TEST_TIMEOUT_MINUTES }}
+        YELP_FILES_TO_EXCLUDE: ${{ parameters.YELP_FILES_TO_EXCLUDE }}
+        SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+        PACKAGE_VERSION: ${{ parameters.PACKAGE_VERSION }}
+  
+  # The reason of this condition is becuase there's no possible use of $(System.PullRequest.TargetBranch) during template compile time in azure devops. 
+  # That makes impossible to conditionally include variable groups for each environments in templates, so entire stages must be iterated and triggered
+  # based on $(System.PullRequest.TargetBranch) but in Runtime execution.
+  # For detailed explanaition see: https://learn.microsoft.com/en-us/azure/devops/pipelines/build/variables?view=azure-devops&tabs=yaml#system-variables-devops-services
+  - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+    - ${{ each environment in parameters.ENVIRONMENTS }}:
+      - template: './backend-impl-ci.yaml'
+        parameters:
+          DIRECTORIES_INSTALL: ${{ parameters.DIRECTORIES_INSTALL }}
+          DIRECTORIES_BUILD: ${{ parameters.DIRECTORIES_BUILD }}
+          DIRECTORIES_PACKAGE: ${{ parameters.DIRECTORIES_DEPLOY }}
+          ENVIRONMENT_STAGE: ${{ environment.stage }}
+          ENVIRONMENT_BRANCH: '${{ environment.branch }}'
+          ENVIRONMENT_LIBRARY_GROUP: '${{ environment.library }}'
+          JIRA_PROJECT_KEY: ${{ parameters.JIRA_PROJECT_KEY }} 
+          NODE_VERSION: ${{ parameters.NODE_VERSION }}
+          NODE_BLOCK_OLD_VERSION: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+          PACKAGE_VERSION: ${{ parameters.PACKAGE_VERSION }}
+          SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+          NPM_CLEAN_FORCE: ${{ parameters.NPM_CLEAN_FORCE }}
+          UNIT_TEST_TIMEOUT_MINUTES: ${{ parameters.UNIT_TEST_TIMEOUT_MINUTES }}
+          YELP_FILES_TO_EXCLUDE: ${{ parameters.YELP_FILES_TO_EXCLUDE }}
+
+      - template: './backend-impl-cd.yaml'
+        parameters:
+          AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+          AWS_ACCOUNT: ${{ parameters.AWS_ACCOUNT }}
+          AWS_REGION: ${{ parameters.AWS_REGION }}
+          AWS_ROLE_BY_ACCOUNT: ${{ parameters.AWS_ROLE_BY_ACCOUNT }}
+          DYNAMODB_SEED_DEPLOY: ${{ parameters.DYNAMODB_SEED_DEPLOY }}
+          DIRECTORIES_DEPLOY: ${{ parameters.DIRECTORIES_DEPLOY }}
+          ENVIRONMENT_STAGE: ${{ environment.stage }}
+          ENVIRONMENT_BRANCH: ${{ environment.branch }}
+          ENVIRONMENT_LIBRARY_GROUP: ${{ environment.library }}
+          JIRA_PROJECT_KEY: ${{ parameters.JIRA_PROJECT_KEY }}
+          PACKAGE_VERSION: ${{ parameters.PACKAGE_VERSION }}
+          SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+        

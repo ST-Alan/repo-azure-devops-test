@@ -1,0 +1,25 @@
+parameters:
+  GITHUB_API_URL: ''
+  GITHUB_TOKEN: ''
+
+steps:
+- script: |
+    prtitle=$(curl -s --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq '.title')
+    echo "Título del PR: $prtitle"
+
+    regexpr='\[([a-zA-Z0-9]+-[0-9]+)\]'
+
+    if [[ $prtitle =~ $regexpr ]]
+    then
+      hupr=${BASH_REMATCH[1]}
+      IFS='-' read -r -a arrayHU <<< "$hupr"
+      jiraprojectkey=${arrayHU[0]}
+      echo "##[section]Project Key de Jira: $jiraprojectkey"
+      echo "##vso[task.setvariable variable=JIRA_PROJECT_KEY;isOutput=true]$jiraprojectkey"
+    else
+      echo "##[error]No se encontró Project Key de Jira en el título del PR."
+      exit 1
+    fi
+
+  displayName: Get Jira Project Key
+  name: GetJiraProjectKey

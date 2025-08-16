@@ -1,0 +1,40 @@
+parameters:
+  JIRA_API_URL: ''
+  JIRA_PROJECT_KEY: ''
+  JIRA_TOKEN: ''
+  VERSION_NUMBER: ''
+  RELEASE_DATE: ''
+
+steps:
+  - script: |
+      full_repository_name=$(Build.Repository.Name)
+      repository_name=$(echo $full_repository_name | cut -d'/' -f2)
+      project_version="$repository_name-${{ parameters.VERSION_NUMBER }}"
+
+      project_id_string=$(curl --location "${{ parameters.JIRA_API_URL }}/project/${{ parameters.JIRA_PROJECT_KEY }}" --header 'Accept: application/json' --header 'Content-Type: application/json' --header 'Authorization: Basic ${{ parameters.JIRA_TOKEN }}' | jq -r '.id')
+      project_id_integer=$(($project_id_string))
+      version_number='${{ parameters.VERSION_NUMBER }}'
+      release_date='${{ parameters.RELEASE_DATE }}'
+      
+      echo "Repository name: $repository_name"
+      echo "Project ID: $project_id_integer"
+      echo "Version Number: $version_number"
+      echo "Release Date: $release_date"
+      echo "JIRA API URL: ${{ parameters.JIRA_API_URL }}"
+      echo "JIRA PROJECT KEY: ${{ parameters.JIRA_PROJECT_KEY }}"
+      
+      version_data=$(curl --location "${{ parameters.JIRA_API_URL }}/version" \
+      --header 'Accept: application/json' \
+      --header 'Content-Type: application/json' \
+      --header 'Authorization: Basic ${{ parameters.JIRA_TOKEN }}' \
+      --data "{ \"archived\": false, \"description\": \"Version number $version_number\", \"name\": \"$project_version\", \"projectId\": $project_id_integer, \"releaseDate\": \"$release_date\", \"released\": false }")
+
+      echo $version_data
+
+      version_id="$(echo $version_data | jq -r '.id')"
+
+      echo "Version ID: $version_id"
+      echo "###vso[task.setvariable variable=VERSION_ID;isOutput=true]$version_id"
+    
+    displayName: 'Creating JIRA project version'
+    name: CreateProjectVersion

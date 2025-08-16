@@ -1,0 +1,9 @@
+parameters:
+  MAVEN_CONFIG_CACHE: ''
+
+steps:
+  - task: Cache@2
+    inputs:
+      key: '"funcs" | maven | "$(Agent.OS)" | pom.xml'
+      path: ${{ parameters.MAVEN_CONFIG_CACHE }}
+    displayName: 'Caching Maven'

@@ -1,0 +1,9 @@
+parameters:
+  ARTIFACT_NAME: ''
+  TARGET_PATH: ''
+
+steps:
+  - task: PublishPipelineArtifact@1
+    inputs:
+      artifactName: ${{ parameters.ARTIFACT_NAME }}
+      targetPath: ${{ parameters.TARGET_PATH }}

@@ -1,0 +1,53 @@
+parameters:
+  EXECUTE_STEP: true
+  TF_PROVIDER: ''
+  TF_BUCKET: ''
+  TF_PROYECTO: ''
+  TF_AMBIENTE: ''
+  TF_REGION: ''
+  AWS_REGION: ''
+  TF_DYNAMO: ''
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+
+steps:
+  - script: |
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        cd ${{ parameters.WORKING_DIR }}
+
+        if [[ -f "backend.tf" ]]; then
+          ls -alt
+          echo "Inicio if"
+          #echo ${pwd()}/backend.tf 
+          rm backend.tf
+          ls -alt
+          echo "Fin if"
+        fi
+
+        echo "backend.tf file does not exists, creating a new one"
+        touch backend.tf
+
+        echo "copiando"
+
+        echo "terraform {" >> backend.tf
+        echo "    backend \"s3\" {" >> backend.tf
+        echo "        bucket         = \"${{ parameters.TF_BUCKET }}\"" >> backend.tf
+        echo "        key            = \"${{ parameters.TF_PROYECTO }}/${{ parameters.TF_AMBIENTE }}/${{ parameters.TF_PROYECTO }}_${{ parameters.TF_AMBIENTE }}.tfstate\"" >> backend.tf
+        echo "        region         = \"${{ parameters.TF_REGION }}\"" >> backend.tf
+        echo "        use_lockfile = \"true\"" >> backend.tf
+        echo "     }" >> backend.tf
+        echo "   }" >> backend.tf
+        echo "provider \"${{ parameters.TF_provider }}\" {" >> backend.tf
+        echo "     region         = \"${{ parameters.AWS_REGION }}\"" >> backend.tf
+        echo "     assume_role {" >> backend.tf
+        echo "        role_arn = \"arn:aws:iam::$(AWS_ACCOUNT_NUMBER):role/$(AWS_ROLE)\"" >> backend.tf
+        echo "     }" >> backend.tf
+        echo "   }" >> backend.tf
+
+        echo "Inicio CAT"
+        cat backend.tf
+        echo "FIN CAT"
+      fi
+
+    displayName: "Prepare Backend"
+
+#echo "        dynamodb_table = \"${{ parameters.TF_DYNAMO }}\"" >> backend.tf

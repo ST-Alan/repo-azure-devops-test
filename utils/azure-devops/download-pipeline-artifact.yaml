@@ -1,0 +1,10 @@
+parameters:
+  ARTIFACT_NAME: ''
+  TARGET_PATH: ''
+
+steps:
+  - task: DownloadPipelineArtifact@2
+    inputs:
+      buildType: 'current'
+      artifactName: ${{ parameters.ARTIFACT_NAME }}
+      targetPath: ${{ parameters.TARGET_PATH }}

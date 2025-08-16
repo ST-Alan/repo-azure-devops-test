@@ -1,0 +1,22 @@
+parameters:
+  GITHUB_TOKEN:: ''
+  GITHUB_API_URL: ''
+  VERSION: ''
+  TARGET_BRANCH: ''
+
+steps:
+
+  - script: |
+      curl -L -X POST '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/releases' \
+        -H 'Accept: application/vnd.github+json' \
+        -H 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' \
+        -d '{
+          "tag_name":"v${{ parameters.VERSION }}",
+          "target_commitish":"${{ parameters.TARGET_BRANCH }}",
+          "name":"v${{ parameters.VERSION }}",
+          "body":"Created by Azure DevOps",
+          "draft":false,
+          "prerelease":false,
+          "generate_release_notes":false
+        }'
+    displayName: 'Create release version GitHub'

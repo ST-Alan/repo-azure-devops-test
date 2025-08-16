@@ -1,0 +1,41 @@
+parameters:
+  AWS_ACCOUNT: 
+  AWS_ACCESS_KEY_ID: ''
+  AWS_SECRET_ACCESS_KEY: ''
+  AWS_ROLE_BY_ACCOUNT: ''
+  ACCEPTED_NODE_VERSIONS_SERVERLESS: ''
+  DIRECTORIES_DEPLOY: []
+  ENVIRONMENT_STAGE: ''
+  IS_NEW_API_CATALOG: ''
+  URL_API_CATALOG: 'https://842d8wgxyf.execute-api.us-east-1.amazonaws.com/PROD/api-sec/'
+
+steps:
+  - template: ../../utils/validate-serverless-file.yaml
+    parameters: 
+      ACCEPTED_NODE_VERSIONS_SERVERLESS: ${{ parameters.ACCEPTED_NODE_VERSIONS_SERVERLESS }}
+ 
+  - ${{ if eq(length(parameters.DIRECTORIES_DEPLOY), 0) }}:
+    - script: |
+        echo "No existe directorio Package"
+  - ${{ else }}:     
+      - ${{ each dir in parameters.DIRECTORIES_DEPLOY }}:    
+        - script: |
+            set -e
+
+            cd "${{ dir }}"
+
+            if [[ "${{ parameters.IS_NEW_API_CATALOG }}" = true ]]; then
+              export ENDPOINT_API=${{ parameters.URL_API_CATALOG }}
+            else
+              export ENDPOINT_API=$(ENDPONT_API_OLD_CATALOG)
+            fi
+            ulimit -n 65536
+            serverless package --package .serverless --stage ${{ parameters.ENVIRONMENT_STAGE }}
+            echo "Contenido de ${{ dir }}/.serverless"
+            ls -la ./.serverless
+          displayName: 'Package ${{ dir }}'
+          env:
+            AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+            AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+            AWS_SESSION_TOKEN: ${{ parameters.AWS_SESSION_TOKEN }}
+    

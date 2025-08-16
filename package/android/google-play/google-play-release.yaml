@@ -1,0 +1,16 @@
+parameters:
+  APPLICATION_ID: ''
+  ACTION: ''
+  BUNDLE_FILE: ''
+  TRACK: ''
+
+steps:
+  - task: GooglePlayRelease@4
+    inputs:
+      serviceConnection: 'GooglePlayAccount' #service connection
+      applicationId: ${{ parameters.APPLICATION_ID }}#'com.google.MundoRimac'
+      action: ${{ parameters.ACTION }}#'SingleBundle'
+      bundleFile: ${{ parameters.BUNDLE_FILE }}#'app-build/mundo-rimac.aab' #{{ agent.workingdirectory }}/app-build
+      track: ${{ parameters.TRACK }}#'internal'
+      isDraftRelease: true
+    displayName: 'Google Play Release'

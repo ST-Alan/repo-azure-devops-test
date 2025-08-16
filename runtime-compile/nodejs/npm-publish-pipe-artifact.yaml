@@ -1,0 +1,9 @@
+parameters:
+  NODE_VERSION: ''
+  PATH_PUBLISH: ''
+
+steps:  
+  - task: PublishPipelineArtifact@1
+    inputs:
+      targetPath: '$(Build.SourcesDirectory)/'
+      artifact: ${{ parameters.PATH_PUBLISH }}

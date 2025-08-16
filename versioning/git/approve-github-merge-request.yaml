@@ -1,0 +1,18 @@
+parameters:
+  GITHUB_API_URL: ''
+  GITHUB_TOKEN: ''
+  MERGE_TYPE: 'merge'
+
+steps:
+
+  # See https://docs.github.com/en/rest/pulls/pulls?apiVersion=2022-11-28#merge-a-pull-request
+  - script: |
+      curl -L -X PUT 'https://api.github.com/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/merge' \
+        -H 'Accept: application/vnd.github+json' \
+        -H 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' \
+        -d '{
+          "commit_title": "Merge pull request #$(System.PullRequest.PullRequestNumber) from $(System.PullRequest.TargetBranch)",
+          "commit_message": "Merge pull request #$(System.PullRequest.PullRequestNumber) from $(System.PullRequest.TargetBranch)",
+          "merge_method": "${{ parameters.MERGE_TYPE }}"
+        }'
+    displayName: 'Approving GitHub merge request'

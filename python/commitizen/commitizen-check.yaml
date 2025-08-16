@@ -1,0 +1,21 @@
+steps:
+  - script: |
+      BRANCH_ORIGIN_NAME="$(System.PullRequest.SourceBranch)"
+      BRANCH_TARGET_NAME="$(System.PullRequest.targetBranchName)"
+      git checkout $BRANCH_ORIGIN_NAME
+
+      echo "Branch name: $BRANCH_ORIGIN_NAME"
+      START_COMMIT=$(git merge-base "origin/$BRANCH_TARGET_NAME" "origin/$BRANCH_ORIGIN_NAME")
+      END_COMMIT=$(git rev-parse "origin/$BRANCH_ORIGIN_NAME")
+      echo "Start commit: $START_COMMIT"
+      echo "End commit: $END_COMMIT"
+      echo "##vso[task.setvariable variable=start_commit]$START_COMMIT"
+      echo "##vso[task.setvariable variable=end_commit]$END_COMMIT"
+    displayName: 'Checkout all commits from source branch'
+  - script: |
+        BRANCH_ORIGIN_NAME="$(System.PullRequest.SourceBranch)"
+        git status
+        echo "Branch name: $BRANCH_ORIGIN_NAME"
+        git checkout $BRANCH_ORIGIN_NAME
+        cz check --rev-range="$(start_commit)..$(end_commit)"
+    displayName: 'Validate PR commits with Commitizen'

@@ -1,0 +1,29 @@
+parameters:
+  EXEC_SONAR: true
+
+steps:
+  - task: SonarQubePrepare@6
+    inputs:
+      SonarQube: 'SonarQube9.9.3'  # Nombre de la conexión al servidor SonarQube en el proyecto Azure DevOps
+      scannerMode: 'CLI'
+      configMode: 'file'
+      extraProperties: |
+        sonar.scanner.metadataFilePath=$(Agent.TempDirectory)/sonar/$(Build.BuildNumber)/test/report-task.txt
+        #sonar.qualitygate.wait=true
+        #sonar.qualitygate.timeout=300
+    displayName: 'Prepare SonarQube analysis'
+
+  - task: SonarQubeAnalyze@6
+    inputs:
+      jdkversion: 'JAVA_HOME_17_X64'
+    displayName: 'Run Code analysis SonarQube'
+
+  - task: SonarQubePublish@6
+    inputs:
+      pollingTimeoutSec: '300'
+    displayName: 'Publish Quality Gate Result SonarQube'
+
+  - ${{ if eq(parameters.EXEC_SONAR, true) }}:
+    - task: sonar-buildbreaker@8
+      inputs:
+        SonarQube: 'SonarQube9.9.3'

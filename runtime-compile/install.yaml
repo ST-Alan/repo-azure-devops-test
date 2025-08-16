@@ -1,0 +1,35 @@
+parameters:
+  NODE_VERSION: ''
+  NODE_BLOCK_OLD_VERSION: ''
+  DIRECTORIES_INSTALL: ["."]
+  NPM_CONFIG_CACHE_PATH: ''
+  NPM_CLEAN_FORCE: ''
+  DIRECTORIES_BUILD: ["."]
+
+jobs:
+  - job: Install
+    displayName: 'Installing Node App Dependencies'
+    condition: succeeded()
+    steps:
+      - template: ./nodejs/install-nodejs.yaml
+        parameters:
+          NODE_VERSION: ${{ parameters.NODE_VERSION }}
+          BLOCK_OLD_VERSIONS: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+
+      - template: ./nodejs/cache-node.yaml
+        parameters:
+          NPM_CONFIG_CACHE: ${{ parameters.NPM_CONFIG_CACHE_PATH }}
+          NPM_CLEAN_FORCE: ${{ parameters.NPM_CLEAN_FORCE }}
+      
+      - template: ./nodejs/npm-install.yaml
+        parameters:
+          DIRECTORIES_INSTALL: ${{ parameters.DIRECTORIES_INSTALL }}
+
+      - template: ../runtime-compile/build.yaml
+        parameters:
+          NODE_VERSION: ${{ parameters.NODE_VERSION }}
+          NODE_BLOCK_OLD_VERSION: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+          DIRECTORIES_BUILD: ${{ parameters.DIRECTORIES_BUILD }}
+          NPM_CONFIG_CACHE_PATH: ${{ parameters.NPM_CONFIG_CACHE_PATH }}
+          NPM_CLEAN_FORCE: ${{ parameters.NPM_CLEAN_FORCE }}
+           

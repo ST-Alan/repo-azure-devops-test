@@ -1,0 +1,23 @@
+parameters:
+  JIRA_API_URL: ''
+  JIRA_TOKEN: ''
+  JIRA_PROJECT_KEY: ''
+  JIRA_ISSUE_KEYS: ''
+  JIRA_TRANSITION_STATE: 'Done'
+
+steps:
+- script: |
+    JIRA_ISSUE_KEYS=(${{ parameters.JIRA_ISSUE_KEYS }})
+
+    for key in "${JIRA_ISSUE_KEYS[@]}"; do
+        echo "Key: $key"
+        JIRA_TRANSITION_ID=$(curl --location "${{ parameters.JIRA_API_URL }}/issue/$key/transitions" --header 'Accept: application/json' --header 'Authorization: Basic ${{ parameters.JIRA_TOKEN }}' | jq '.transitions[] | select(.name == "${{ parameters.JIRA_TRANSITION_STATE }}") | .id')
+        echo $JIRA_TRANSITION_ID
+        curl --location "${{ parameters.JIRA_API_URL }}/issue/$key/transitions" \
+            --header 'Accept: application/json' \
+            --header 'Content-Type: application/json' \
+            --header 'Authorization: Basic ${{ parameters.JIRA_TOKEN }}' \
+            --data "{ \"transition\": {\"id\": $JIRA_TRANSITION_ID}}"
+    done
+  displayName: Update JIRA Issues
+  name: UpdateIssues

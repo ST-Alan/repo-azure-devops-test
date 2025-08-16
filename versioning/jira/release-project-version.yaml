@@ -1,0 +1,18 @@
+parameters:
+  JIRA_API_URL: ''
+  JIRA_TOKEN: ''
+  JIRA_PROJECT_VERSION_ID: ''
+  RELEASE_DATE: ''
+
+steps:
+  - script: |
+      echo "JIRA_PROJECT_VERSION_ID: ${{ parameters.JIRA_PROJECT_VERSION_ID }}"
+      echo '{ "releaseDate": "${{ parameters.RELEASE_DATE }}", "released": true }'
+
+      curl --request PUT \
+        --url "${{ parameters.JIRA_API_URL }}/version/${{ parameters.JIRA_PROJECT_VERSION_ID }}" \
+        --header 'Accept: application/json' \
+        --header 'Content-Type: application/json' \
+        --header 'Authorization: Basic ${{ parameters.JIRA_TOKEN }}' \
+        --data '{ "releaseDate": "${{ parameters.RELEASE_DATE }}", "released": true }'
+    displayName: Release JIRA Version

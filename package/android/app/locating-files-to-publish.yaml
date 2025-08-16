@@ -1,0 +1,50 @@
+parameters:
+  WORKING_DIRECTORY: ''
+  FILE_PATH: ''
+  VERSION: ''
+  ANDROID_FILE_BUILD: ''
+  STORE: ''
+
+steps:
+  - bash: |
+      dir_build="${{ parameters.WORKING_DIRECTORY }}-build"
+      path_build="$(System.DefaultWorkingDirectory)/$dir_build"
+
+      echo "dir_build: $dir_build"
+      echo "path_build: $path_build"
+
+      mkdir $dir_build
+
+      echo "##vso[task.setvariable variable=FILE_PATH_BUILD]$path_build"
+      echo "##vso[task.setvariable variable=ARTIFACT_NAME_BUILD]$dir_build"
+
+  - ${{ each dep_ci_store in parameters.STORE }}: 
+    - script: |
+        cd $(FILE_PATH_BUILD)
+        mkdir ${{ dep_ci_store.name }}
+        #cd ${{ dep_ci_store.name }}
+
+        echo "path_build: $(FILE_PATH_BUILD)"
+        echo "--------------------------------------------"
+        echo "Directorio actual"
+        pwd
+        echo "--------------------------------------------"
+
+        echo "Directorio a setear: $(System.DefaultWorkingDirectory)/${{ parameters.WORKING_DIRECTORY }}${{ parameters.FILE_PATH }}/${{ dep_ci_store.name }}/${{ parameters.ANDROID_FILE_BUILD }}"
+        cd $(System.DefaultWorkingDirectory)/${{ parameters.WORKING_DIRECTORY }}${{ parameters.FILE_PATH }}/${{ dep_ci_store.name }}/${{ parameters.ANDROID_FILE_BUILD }}
+
+        archivoAPK="${{ parameters.WORKING_DIRECTORY }}-${{ dep_ci_store.name }}-${{ parameters.ANDROID_FILE_BUILD }}.apk"
+        archivoAPKrename="${{ parameters.WORKING_DIRECTORY }}-${{ dep_ci_store.name }}-${{ parameters.ANDROID_FILE_BUILD }}-${{ parameters.VERSION }}.apk"
+        file_path_APK="$(FILE_PATH_BUILD)/${{ dep_ci_store.name }}/$archivoAPKrename"
+
+        echo "archivoAPK: $archivoAPK"
+        echo "archivoAPKrename: $archivoAPKrename"
+        echo "file_path_APK: $file_path_APK"
+
+        echo "Directorio actual"
+        pwd
+        echo "--------------------------------------------"
+
+        mv $archivoAPK $file_path_APK
+
+      displayName: 'Locating files to publish - Store:  ${{ dep_ci_store.name }}'

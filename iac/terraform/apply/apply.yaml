@@ -1,0 +1,28 @@
+parameters:
+  EXECUTE_STEP: true
+  TF_AMBIENTE: ''
+  AWS_ACCESS_KEY_ID: ''
+  AWS_SECRET_ACCESS_KEY: ''
+  ACCOUNT_CT_DEVSECOPS_ACCESSKEY: ''
+  ACCOUNT_CT_DEVSECOPS_SECRETKEY: ''
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+
+steps:
+- bash: |
+    if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+      cd ${{ parameters.WORKING_DIR }}
+
+      aws configure set aws_access_key_id $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY) && aws configure set aws_secret_access_key $(ACCOUNT_CT_DEVSECOPS_SECRETKEY) && aws configure set default.region $(TF_REGION)
+      aws sts get-caller-identity
+
+      set -e
+
+      terraform apply -var "stage=${{ parameters.TF_AMBIENTE }}" -auto-approve
+    fi
+  displayName: 'Terrafom Apply'
+  env:
+    AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+    AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+
+
+  #terraform apply -var-file="${{ parameters.TF_AMBIENTE }}.tfvars" -auto-approve

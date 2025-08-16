@@ -1,0 +1,364 @@
+parameters:
+  DYNAMODB_SEED_DEPLOY: false
+  DIRECTORIES_INSTALL: ['.']
+  DIRECTORIES_BUILD: []
+  DIRECTORIES_DEPLOY: ['.']
+#  EXEC_SONAR: true
+  JIRA_TRANSITION_STATE: 'Done'
+  NODE_VERSION: '18.x'
+  NODE_BLOCK_OLD_VERSION: true
+  NPM_CLEAN_FORCE: false
+  UNIT_TEST_TIMEOUT_MINUTES: 25
+  YELP_FILES_TO_EXCLUDE: 'package-lock.json|node_modules|/api/node_modules'
+  SMTP_EMAIL_RECIVERS: ''
+  SERVERLESS_FORCE: false
+  SIZE_MEMORY_NPM: 2048
+  IS_NEW_API_CATALOG: true
+  MERGE_TYPE: 'merge'
+  
+stages:
+  - stage: Initial_Notification_CI      
+    jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: none
+          - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:Initial'
+                SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(Build.SourceBranchName)
+                    Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: false
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:Initial'
+                SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(System.PullRequest.SourceBranch)
+                    Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: false
+  
+  - stage: CI
+    dependsOn: Initial_Notification_CI
+    jobs:
+      - job: Continuous_Integration
+        pool:
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: self
+            fetchDepth: 0
+          - template: ../utils/github/get-all-commits-pr.yaml
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+          - template: '../utils/jira/validate-hu.yaml'
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+              JIRA_API_URL: $(JIRA_API_URL)
+              JIRA_TOKEN: $(JIRA_TOKEN)
+          - template: '../utils/jira/get-jira-project-key.yaml'
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+          # Security
+          - template: '../secrets/yelp/detect-secrets.yaml'
+            parameters:
+              FILES_TO_EXCLUDE: ${{ parameters.YELP_FILES_TO_EXCLUDE }}
+          #- template: ../tests/sast/checkmarx/checkmarx.yaml
+          # Install
+          - template: ../runtime-compile/nodejs/install-nodejs.yaml
+            parameters:
+              NODE_VERSION: ${{ parameters.NODE_VERSION }}
+              BLOCK_OLD_VERSIONS: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+          - template: ../runtime-compile/nodejs/cache-node.yaml
+            parameters:
+              NPM_CONFIG_CACHE: $(NPM_CONFIG_CACHE_PATH)
+              NPM_CLEAN_FORCE: ${{ parameters.NPM_CLEAN_FORCE }}
+          - template: ../runtime-compile/nodejs/npm-install.yaml
+            parameters:
+              DIRECTORIES_INSTALL: ${{ parameters.DIRECTORIES_INSTALL }}
+          # Tests
+          - template: ../tests/npm/unit-test.yaml
+            parameters:
+              TIMEOUT_IN_MINUTES: ${{ parameters.UNIT_TEST_TIMEOUT_MINUTES }}
+          - template: ../tests/sast/sonarcloud/sonarcloud.yaml
+#            parameters:
+#              EXEC_SONAR: ${{ parameters.EXEC_SONAR }}
+          # Build
+          - template: ../runtime-compile/nodejs/npm-build.yaml
+            parameters:
+              DIRECTORIES_BUILD: ${{ parameters.DIRECTORIES_BUILD }}
+              IS_NEW_API_CATALOG: ${{ parameters.IS_NEW_API_CATALOG }}
+
+#  - stage: CI_Checkmarx
+#    dependsOn: Initial_Notification_CI
+#    jobs:
+#      - job: Continuous_Integration_Checkmarx
+#        steps:
+#          - template: ../tests/sast/checkmarx/checkmarx.yaml
+#            parameters:
+#              ADITIONAL_PARAMETERS: $(CHECKMARX_ADDITIONAL_PARAMS_BACKEND_IMPL)
+
+  - stage: Final_Notification_CI
+    dependsOn: 
+      - CI
+    condition: always()
+    jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: none
+          - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(Build.SourceBranchName)
+                    Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: true
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(System.PullRequest.SourceBranch)
+                    Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: true
+
+  - ${{ each dep in parameters.deploys }}: 
+    - stage: Deploy_${{ dep.environment }}
+      displayName: 'Deploy ${{ dep.environment }}'
+      dependsOn: 
+      - Final_Notification_CI
+      - CI
+      condition: and(succeeded('CI'), eq(variables['System.PullRequest.TargetBranch'], '${{ dep.branch }}'))
+      variables:
+        - group: ${{ dep.library }}
+        - name: CURRENT_DATE
+          value: $[ format('{0:yyyy}-{0:MM}-{0:dd}', pipeline.startTime) ]
+      jobs:
+        - deployment:          
+          pool:
+            demands:
+              - agent-name -equals dso
+          displayName: 'Deploying App'
+          environment: ${{ dep.environment }}
+          strategy:
+            runOnce:
+              deploy:
+                steps:
+                  - checkout: self
+                    persistCredentials: true
+                  
+                  - template: ../utils/azure-devops/download-pipeline-artifact.yaml
+                    parameters:
+                      ARTIFACT_NAME: 'AllCommitsMessages'
+                      TARGET_PATH: '$(System.DefaultWorkingDirectory)'
+
+                  - template: '../utils/jira/get-jira-project-key.yaml'
+                    parameters:
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+
+                  - template: '../utils/github/validate-code-review.yaml'
+                    parameters:
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+                      TARGET_BRANCH: $(System.PullRequest.targetBranchName)
+                  
+                  - template: ../versioning/git/calculate-semantic-version.yaml
+                    parameters:
+                      JIRA_TOKEN: $(JIRA_TOKEN)
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      JIRA_API_URL: $(JIRA_API_URL)
+                      JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+
+                  - template: ../versioning/jira/get-jira-issues.yaml
+                    parameters:
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+                      JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+
+                  - template: ../runtime-compile/nodejs/install-nodejs.yaml
+                    parameters:
+                      NODE_VERSION: ${{ parameters.NODE_VERSION }}
+                      BLOCK_OLD_VERSIONS: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+                  
+                  - template: ../runtime-compile/nodejs/set-env.yaml
+                    parameters:
+                      SIZE_MEMORY_NPM: ${{ parameters.SIZE_MEMORY_NPM }}
+
+                  - template: ../runtime-compile/nodejs/cache-node.yaml
+                    parameters:
+                      NPM_CONFIG_CACHE: $(NPM_CONFIG_CACHE_PATH)
+                      NPM_CLEAN_FORCE: ${{ parameters.NPM_CLEAN_FORCE }}
+                  
+                  - template: ../runtime-compile/nodejs/npm-install.yaml
+                    parameters:
+                      DIRECTORIES_INSTALL: ${{ parameters.DIRECTORIES_INSTALL }}
+                  
+                  - template: ../runtime-compile/nodejs/npm-build.yaml
+                    parameters:
+                      DIRECTORIES_BUILD: ${{ parameters.DIRECTORIES_BUILD }}
+                      IS_NEW_API_CATALOG: ${{ parameters.IS_NEW_API_CATALOG }}
+                  
+                  - template: ../runtime-compile/nodejs/npm-install-serverless.yaml
+                  
+                  - template: ../utils/aws/aws-temp-login.yaml
+                    parameters:
+                      AWS_ACCESS_KEY_ID: $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY)
+                      AWS_SECRET_ACCESS_KEY: $(ACCOUNT_CT_DEVSECOPS_SECRETKEY)
+                      AWS_ACCOUNT: $(AWS_ACCOUNT_NUMBER)
+                      AWS_ROLE_BY_ACCOUNT: $(AWS_ROLE)
+                      ENVIRONMENT_STAGE: ${{ dep.stage }}
+                  
+                  - template: ../package/serverless/serverless-package.yaml
+                    parameters:
+                      AWS_SESSION_TOKEN: $(AWSTempLogin.GENERATED_AWS_SESSION_TOKEN)
+                      AWS_ACCESS_KEY_ID: $(AWSTempLogin.GENERATED_AWS_ACCESS_KEY_ID)
+                      AWS_SECRET_ACCESS_KEY: $(AWSTempLogin.GENERATED_AWS_SECRET_ACCESS_KEY)
+                      ACCEPTED_NODE_VERSIONS_SERVERLESS: $(ACCEPTED_NODE_VERSIONS_SERVERLESS)
+                      DIRECTORIES_DEPLOY: ${{ parameters.DIRECTORIES_DEPLOY }}
+                      ENVIRONMENT_STAGE: ${{ dep.stage }}
+                      IS_NEW_API_CATALOG: ${{ parameters.IS_NEW_API_CATALOG }}
+                  
+                  - template: ../package/serverless/generate-artifacts.yaml
+                    parameters:
+                      DIRECTORIES_DEPLOY: ${{ parameters.DIRECTORIES_DEPLOY }}
+
+                  - template: ../package/nexus/upload-artifact.yaml
+                    parameters:
+                      NEXUS_REPO: $(NEXUS_REPO)
+                      NEXUS_USERNAME: $(NEXUS_USERNAME)
+                      NEXUS_PASSWORD: $(NEXUS_PASSWORD)
+                      NEXUS_URL: $(NEXUS_URL)  
+                      ZIP_PATH: '$(Build.ArtifactStagingDirectory)/nexus-artifact.zip'
+                      VERSION: $(versioning.CALCULATED_VERSION)
+                      NEXUS_SUFFIX: $(NEXUS_SUFFIX)
+                      PACKAGE_VERSION: ${{ parameters.PACKAGE_VERSION }}
+                  
+                  - template: ../deploy/serverless/deploy.yaml
+                    parameters:
+                      AWS_SESSION_TOKEN: $(AWSTempLogin.GENERATED_AWS_SESSION_TOKEN)
+                      AWS_ACCESS_KEY_ID: $(AWSTempLogin.GENERATED_AWS_ACCESS_KEY_ID)
+                      AWS_SECRET_ACCESS_KEY: $(AWSTempLogin.GENERATED_AWS_SECRET_ACCESS_KEY)
+                      DIRECTORIES_DEPLOY: ${{ parameters.DIRECTORIES_DEPLOY }}
+                      DYNAMODB_SEED_DEPLOY: ${{ parameters.DYNAMODB_SEED_DEPLOY }}
+                      STAGE: ${{ dep.stage }}
+                      SERVERLESS_FORCE: ${{ parameters.SERVERLESS_FORCE }}
+                      IS_NEW_API_CATALOG: ${{ parameters.IS_NEW_API_CATALOG }}
+
+                  - template: ../versioning/git/approve-github-merge-request.yaml
+                    parameters:
+                      GITHUB_TOKEN: $(GITHUB_TOKEN)
+                      GITHUB_API_URL: $(GITHUB_API_URL)
+                      MERGE_TYPE: ${{ parameters.MERGE_TYPE }}
+                  
+                  - template: ../versioning/git/create-git-tag.yaml
+                    parameters:
+                      GIT_VERSION_TAG: $(versioning.CALCULATED_VERSION)
+                      TAG_SUFFIX: $(NEXUS_SUFFIX)
+
+                  - ${{ if eq(dep.environment, 'PROD') }}:
+                      - template: ../versioning/jira/create-project-version.yaml
+                        parameters:
+                          JIRA_TOKEN: $(JIRA_TOKEN)
+                          JIRA_API_URL: $(JIRA_API_URL)
+                          JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+                          VERSION_NUMBER: $(versioning.CALCULATED_VERSION)
+                          RELEASE_DATE: $(CURRENT_DATE)
+#                      - template: ../versioning/jira/update-issues.yaml
+#                        parameters:
+#                          JIRA_API_URL: $(JIRA_API_URL)
+#                          JIRA_TOKEN: $(JIRA_TOKEN)
+#                          JIRA_PROJECT_KEY: $(GetJiraProjectKey.JIRA_PROJECT_KEY)
+#                          JIRA_ISSUE_KEYS: $(GetIssues.OBTAINED_JIRA_ISSUES)
+#                          JIRA_TRANSITION_STATE: ${{ parameters.JIRA_TRANSITION_STATE }}
+                      - template: ../versioning/jira/release-project-version.yaml
+                        parameters:
+                          JIRA_TOKEN: $(JIRA_TOKEN)
+                          JIRA_API_URL: $(JIRA_API_URL)
+                          JIRA_PROJECT_VERSION_ID: $(CreateProjectVersion.VERSION_ID)
+                          RELEASE_DATE: $(CURRENT_DATE)
+
+                      - template: ../versioning/git/create-release-version.yaml
+                        parameters:
+                          GITHUB_TOKEN: $(GITHUB_TOKEN)
+                          GITHUB_API_URL: $(GITHUB_API_URL)
+                          VERSION: $(versioning.CALCULATED_VERSION)
+                          RELEASE_DATE: $(CURRENT_DATE)
+                          TARGET_BRANCH: ${{ dep.branch }}
+  
+    - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:    
+      - stage: Notification_CD_${{ dep.environment }}
+        dependsOn: Deploy_${{ dep.environment }}
+        condition: succeededOrFailed('Deploy_${{ dep.environment }}')
+        jobs:
+          - job: Email
+            pool:
+              name: Azure Pipelines
+              vmImage: 'windows-latest'
+              demands:
+                - agent-name -equals dso
+            steps:
+              - template: ../notification/email.yaml
+                parameters:
+                  SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                  SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                  SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                  SMTP_PASSWORD: $(SMTP_PASSWORD)
+                  SMTP_SUBJECT: 'CD | $(System.TeamProject)/$(Build.DefinitionName) | ENV:$(System.PullRequest.targetBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                  SMTP_BODY: |
+                      Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                      Pipeline status:$(Agent.JobStatus)
+                      Repo name:$(Build.Repository.Name)
+                      Origin branch:$(System.PullRequest.SourceBranch)
+                      Target branch:$(System.PullRequest.targetBranchName)
+                      Build number:$(Build.BuildNumber)
+                      Build URI:$(Build.BuildUri)
+                  SMTP_ADD_ATTACHMENT: true

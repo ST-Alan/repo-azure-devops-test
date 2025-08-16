@@ -1,0 +1,16 @@
+parameters:
+  FILE_SOURCES: ''
+  ADDITIONAL_VARIABLES: ''
+  SEPARATOR: ':'
+
+steps:
+- task: replacetokens@6
+  inputs:
+    sources: ${{ parameters.FILE_SOURCES }}
+    tokenPattern: 'custom'
+    tokenPrefix: '##{'
+    tokenSuffix: '}##'
+    additionalVariables: ${{ parameters.ADDITIONAL_VARIABLES }}
+    separator: ${{ parameters.SEPARATOR }}
+    missingVarLog: 'error'
+  displayName: "Replace variables"

@@ -1,0 +1,1031 @@
+parameters:
+  - name: SMTP_EMAIL_RECIVERS
+    type: string
+    default: ''
+  - name: YELP_FILES_TO_EXCLUDE
+    type: string
+    default: ''
+  - name: DEPLOYMENTS
+    type: object
+    default: []
+
+stages:
+  - stage: Initial_Notification_CI
+    condition: and(succeeded(), not(startsWith(variables['System.PullRequest.SourceBranch'], 'migration/')))
+    jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: none
+          - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:Initial'
+                SMTP_BODY: |
+                  Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                  Pipeline status:$(Agent.JobStatus)
+                  Repo name:$(Build.Repository.Name)
+                  Origin branch:$(Build.SourceBranchName)
+                  Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: false
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:Initial'
+                SMTP_BODY: |
+                  Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                  Pipeline status:$(Agent.JobStatus)
+                  Repo name:$(Build.Repository.Name)
+                  Origin branch:$(System.PullRequest.SourceBranch)
+                  Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: false
+
+  - stage: CI
+    dependsOn: Initial_Notification_CI
+    jobs:
+      - job: Continuous_Integration
+        pool:
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: self
+            persistCredentials: true
+          - script: |
+              set -euo pipefail
+
+              base_ref="$(System.PullRequest.TargetBranch)"
+              head_ref="$(System.PullRequest.SourceBranch)"
+              git fetch --force --tags --prune --prune-tags --progress --no-recurse-submodules origin "+${base_ref}:${base_ref}" "+${head_ref}:${head_ref}"
+              git checkout "${head_ref}"
+
+              tree "$(Build.SourcesDirectory)"
+
+              files_changed="$(git diff --name-only "${base_ref}...${head_ref}" -- "ddls/")"
+              files_dir="$(mktemp -p "$(Agent.TempDirectory)" -d)"
+              IFS=$'\n'
+              for file in ${files_changed[@]}; do
+                echo "File changed: $file"
+                mkdir -p "$files_dir/$(dirname "$file")"
+                cp "$(Build.SourcesDirectory)/$file" "$files_dir/$file"
+              done
+              unset IFS
+              echo "##vso[task.setvariable variable=FILES_DIR]$files_dir"
+            displayName: Create artifact
+          - publish: $(FILES_DIR)
+            artifact: files_changed
+            displayName: Publish files changed in PR
+          - script: |
+              committer_name="$(git show -s --format=%an HEAD)"
+              committer_email="$(git show -s --format=%ae HEAD)"
+
+              allowlist="$(EMAIL_DOMAIN_ALLOWLIST)"
+
+              if [[ -z "$allowlist" ]]; then
+                echo "##vso[task.logissue type=warning]EMAIL_DOMAIN_ALLOWLIST is empty. No emails will be allowed by default."
+                echo "##vso[task.setvariable variable=name;isOutput=true]$committer_name"
+                echo "##vso[task.setvariable variable=email;isOutput=true]"
+                exit 0
+              fi
+
+              # Split the allowlist into an array
+              approved_domains=($(echo "$allowlist" | tr ',' '\n'))
+              email_domain="${committer_email##*@}"
+
+              is_valid_domain="false"
+              for domain in "${approved_domains[@]}"; do
+                if [[ "$email_domain" == "$domain" ]]; then
+                  is_valid_domain="true"
+                  break
+                fi
+              done
+
+              if [[ "$is_valid_domain" == "false" ]]; then
+                echo "##vso[task.logissue type=warning]Email domain $email_domain is not approved. Please use an approved email domain."
+                echo "##vso[task.setvariable variable=name;isOutput=true]$committer_name"
+                echo "##vso[task.setvariable variable=email;isOutput=true]"
+                exit 0
+              fi
+
+              echo "##vso[task.setvariable variable=name;isOutput=true]$committer_name"
+              echo "##vso[task.setvariable variable=email;isOutput=true]$committer_email"
+            name: committer_info
+            displayName: Get committer info
+          - template: ../utils/github/get-all-commits-pr.yaml
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+          - template: '../utils/jira/validate-hu.yaml'
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+              JIRA_API_URL: $(JIRA_API_URL)
+              JIRA_TOKEN: $(JIRA_TOKEN)
+          - template: '../utils/jira/get-jira-project-key.yaml'
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+          # Security
+          - template: '../secrets/yelp/detect-secrets.yaml'
+            parameters:
+              FILES_TO_EXCLUDE: ${{ parameters.YELP_FILES_TO_EXCLUDE }}
+          - template: ../tests/sast/sonarcloud/sonarcloud.yaml
+
+      - job: Commitizen_Check
+        pool:
+          demands:
+            - agent-name -equals dso
+        dependsOn: Continuous_Integration
+        displayName: "Check PR title using Commitizen"
+        steps:
+          - checkout: none
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.x'
+              addToPath: true
+            displayName: 'Setup Python'
+          - script: |
+              pip install commitizen
+            displayName: 'Install Commitizen'
+          - script: |
+              pr_title="$(gh pr view "$(System.PullRequest.PullRequestNumber)" -R "$(System.PullRequest.SourceRepositoryURI)" --json title --jq '.title')"
+              echo "##vso[task.setvariable variable=PR_TITLE]$pr_title"
+            env:
+              GH_TOKEN: $(GITHUB_TOKEN)
+            displayName: 'Get PR title'
+          - script: |
+              cz check --message "$(PR_TITLE)"
+            displayName: 'Check PR title'
+
+#  - stage: CI_Checkmarx
+#    dependsOn: Initial_Notification_CI
+#    jobs:
+#      - job: Continuous_Integration_Checkmarx
+#        steps:
+#          - template: ../tests/sast/checkmarx/checkmarx.yaml
+#            parameters:
+#              ADITIONAL_PARAMETERS: $(CHECKMARX_ADDITIONAL_PARAMS_BACKEND_IMPL)
+
+  - stage: Final_Notification_CI
+    dependsOn:
+      - CI
+    condition: and(always(), not(startsWith(variables['System.PullRequest.SourceBranch'], 'migration/')))
+    jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: none
+          - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                SMTP_BODY: |
+                  Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                  Pipeline status:$(Agent.JobStatus)
+                  Repo name:$(Build.Repository.Name)
+                  Origin branch:$(Build.SourceBranchName)
+                  Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: true
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                SMTP_BODY: |
+                  Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                  Pipeline status:$(Agent.JobStatus)
+                  Repo name:$(Build.Repository.Name)
+                  Origin branch:$(System.PullRequest.SourceBranch)
+                  Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: true
+
+  - ${{ each dep in parameters.DEPLOYMENTS }}:
+    - ${{ if eq(dep.environment, 'DESA') }}:
+      - stage: PreDeploy_${{ dep.environment }}
+        displayName: 'PreDeploy ${{ dep.environment }}'
+        dependsOn:
+          - CI
+        variables:
+          - group: ${{ dep.library }}
+          - name: GITHUB_ENV_LABEL
+            value: 'env: ${{ dep.github.label }}'
+          - name: COMMITTER_EMAIL
+            value: $[ stageDependencies.CI.Continuous_Integration.outputs['committer_info.email'] ]
+          - name: TABLES_CHANGED_ARTIFACT_NAME
+            value: 'tables_changed_${{ dep.environment }}_$(System.JobAttempt)'
+        jobs:
+          - job: CheckLocks
+            pool:
+              demands:
+                - agent-name -equals dso
+            steps:
+              - download: current
+                artifact: files_changed
+                displayName: Download files changed in PR
+              - template: ../utils/gcp/wif-temp-login.yaml
+                parameters:
+                  GCLOUD_LOGIN: true
+              - script: |
+                  set -euox pipefail
+                  files_changed="$(find "$(Pipeline.Workspace)/files_changed" -type f)"
+                  unique_folders="$(echo "$files_changed" | grep -oP 'ddls/[^/]+/[^/]+/[^/]+' | sort -u)"
+                  tables_changed=()
+                  IFS=$'\n'
+                  for folder in ${unique_folders[@]}; do
+                    folder_with_project_id="$(echo "$folder" | sed -e "s/\/raw\//\/$(RAW_PROJECT_ID)\//" -e "s/\/staging\//\/$(STAGING_PROJECT_ID)\//" -e "s/\/analytics\//\/$(ANALYTICS_PROJECT_ID)\//")"
+                    project_id="$(echo "$folder_with_project_id" | cut -d'/' -f2)"
+                    dataset_id="$(echo "$folder_with_project_id" | cut -d'/' -f3)"
+                    table_id="$(echo "$folder_with_project_id" | cut -d'/' -f4)"
+
+                    set +e
+                    table_info="$(bq show --headless --quiet --format=json --project_id="$project_id" "${dataset_id}.${table_id}")"
+                    return_code="$?"
+                    set -e
+
+                    if [[ "$return_code" == "2" ]]; then
+                      echo "Table ${project_id}.${dataset_id}.${table_id} doesn't exist, assuming it has no locks"
+                      id="${project_id}:${dataset_id}.${table_id}"
+                      table_info="$(jq -cn --arg id "$id" --arg project_id "$project_id" --arg dataset_id "$dataset_id" --arg table_id "$table_id" --arg folder "$folder" '{id: $id, tableReference: {projectId: $project_id, datasetId: $dataset_id, tableId: $table_id}, labels: {}, folder: $folder}')"
+                      tables_changed+=("$table_info")
+                      continue
+                    fi
+
+                    first_line="$(echo "$table_info" | head -n 1)"
+                    if [[ "$first_line" == "WARNING:"* ]]; then
+                      table_info="$(echo "$table_info" | tail -n +2)"
+                    fi
+
+                    table_info="$(echo "$table_info" | jq -cr --arg folder "$folder" '{id: .id, tableReference: .tableReference, labels: (.labels // {}), folder: $folder}')"
+                    # Cast locked label to boolean
+                    table_info="$(echo "$table_info" | jq -cr '.labels["locked"] = ((.labels["locked"] | tostring | ascii_downcase) == "true")')"
+
+                    tables_changed+=("$table_info")
+                  done
+                  unset IFS
+
+                  tables_json=$(printf '%s\n' "${tables_changed[@]}" | jq -cs '.')
+                  mkdir -p "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)"
+                  echo "$tables_json" > "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json"
+                displayName: Get tables changed in PR
+              - script: |
+                  set -euox pipefail
+
+                  tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                  IFS=$'\n'
+                  for table in ${tables_changed[@]}; do
+                    id="$(echo "$table" | jq -r '.id')"
+                    echo "Testing table $id"
+
+                    is_locked="$(echo "$table" | jq -r '.labels["locked"]')"
+                    if [[ "$is_locked" == "true" ]]; then
+                      pr_number="$(echo "$table" | jq -r '.labels["pr_number"]')"
+                      if [[ "$pr_number" == "$(System.PullRequest.PullRequestNumber)" ]]; then
+                        echo "Table $id is locked by the current PR, ignoring"
+                        continue
+                      fi
+
+                      echo "Table $id is locked"
+                      echo "##vso[task.setvariable variable=conflicts;isOutput=true]true"
+                      exit 0
+                    fi
+                  done
+                  unset IFS
+
+                  echo "No conflicts found"
+                  echo "##vso[task.setvariable variable=conflicts;isOutput=true]false"
+                name: bigquery
+                displayName: Check for locks in BigQuery tables
+              - checkout: self
+                persistCredentials: true
+                condition: and(succeeded(), eq(variables['bigquery.conflicts'], 'true'))
+              - script: |
+                  set -euox pipefail
+
+                  git config --global user.email "svc_devsecops@rimac.com.pe"
+                  git config --global user.name "svcdevsecopsrimac"
+
+                  mkdir -p "$(Pipeline.Workspace)/github"
+
+                  github_fields="id,number,title,author,isDraft,labels,files,headRefName"
+                  base_ref="$(System.PullRequest.TargetBranch)"
+                  head_ref="$(System.PullRequest.SourceBranch)"
+                  git fetch --force --tags --prune --prune-tags --progress --no-recurse-submodules origin "+${base_ref}:${base_ref}" "+${head_ref}:${head_ref}"
+                  git checkout "$base_ref"
+
+                  current_pr_number="$(System.PullRequest.PullRequestNumber)"
+                  current_pr="$(gh pr view "$current_pr_number" --json "$github_fields")"
+                  current_pr_title="$(echo "$current_pr" | jq -r '.title')"
+                  current_pr_author="$(echo "$current_pr" | jq -r '.author.login')"
+
+                  open_prs="$(gh pr list --state open --base "$base_ref" --limit 100 --json "$github_fields" | jq -c --arg current_pr "$current_pr_number" '.[] | select((.isDraft | not) and (.number != ($current_pr | tonumber)))' | jq -cs)"
+                  pending_prs="[]"
+
+                  tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                  IFS=$'\n'
+                  for table in ${tables_changed[@]}; do
+                    id="$(echo "$table" | jq -r '.id')"
+                    echo "Testing table $id"
+
+                    is_locked="$(echo "$table" | jq -r '.labels["locked"]')"
+                    if [[ "$is_locked" == "false" ]]; then
+                      continue
+                    fi
+
+                    pr_number="$(echo "$table" | jq -r '.labels["pr_number"]')"
+                    if [[ "$pr_number" == "$current_pr_number" ]]; then
+                      echo "Table $id is locked by the current PR, ignoring"
+                      continue
+                    fi
+
+                    folder="$(echo "$table" | jq -r '.folder')"
+                    # Only consider PRs that have changes in the current table folder
+                    filtered_prs="$(echo "$open_prs" | jq -c --arg folder "$folder" '.[] | select(.files[].path | startswith($folder))' | jq -cs)"
+                    pending_prs="$(echo "$filtered_prs" | jq -c --argjson pending_prs "$pending_prs" '$pending_prs + .')"
+                  done
+                  unset IFS
+
+                  # Keep only unique PRs
+                  pending_prs="$(echo "$pending_prs" | jq -c 'unique_by(.id)')"
+                  # Convert to Bash array
+                  pending_prs="$(echo "$pending_prs" | jq -cr '.[]')"
+
+                  IFS=$'\n'
+                  for pr in ${pending_prs[@]}; do
+                    git reset --hard "origin/$base_ref"
+
+                    pr_number="$(echo "$pr" | jq -r '.number')"
+                    pr_title="$(echo "$pr" | jq -r '.title')"
+                    pr_author="$(echo "$pr" | jq -r '.author.login')"
+                    pr_head_ref="$(echo "$pr" | jq -r '.headRefName')"
+
+                    echo "Checking PR $pr_number for conflicts with current PR"
+                    git fetch --force --tags --prune --prune-tags --progress --no-recurse-submodules origin "+${pr_head_ref}:${pr_head_ref}"
+                    # Merge locally. This merge is not pushed to the remote.
+                    if ! git merge --squash --no-edit --no-log "$pr_head_ref"; then
+                      echo "PR $pr_number is not mergeable with base ref, ignoring"
+                      continue
+                    fi
+                    git commit -m "$pr_title (#$pr_number)"
+
+                    # Merge locally. This merge is not pushed to the remote.
+                    if ! git merge --squash --no-edit --no-log "$head_ref"; then
+                      echo "PR $current_pr_number is not mergeable with $pr_number"
+                      comment_file="$(Pipeline.Workspace)/github/conflict_pr_${pr_number}_comment.md"
+                      cat >"$comment_file" <<EOF
+                  ## Conflict Warning
+
+                  Conflicts have been found with other open PRs. Please review the conflicts below and ensure these are resolved before continuing.
+
+                  | Author | Number | Title |
+                  |--------|--------|-------|
+                  | @${current_pr_author} | #${current_pr_number} | \`${current_pr_title}\` |
+                  | @${pr_author} | #${pr_number} | \`${pr_title}\` |
+                  EOF
+                      gh pr comment "$current_pr_number" --create-if-none --edit-last --body-file "$comment_file"
+                      gh pr comment "$pr_number" --create-if-none --edit-last --body-file "$comment_file"
+                      continue
+                    fi
+                    echo "PR $pr_number is automatically mergeable with current PR"
+                  done
+                  unset IFS
+                name: git
+                env:
+                  GH_TOKEN: $(GITHUB_TOKEN)
+                condition: and(succeeded(), eq(variables['bigquery.conflicts'], 'true'))
+                displayName: Check for mergeability with other feature branches
+          - job: ApproveLock
+            dependsOn: CheckLocks
+            condition: and(succeeded(), eq(dependencies.CheckLocks.outputs['bigquery.conflicts'], 'true'))
+            # IMPORTANT: This job must be run on a server pool (serverless) to allow manual validation, this shouldn't be run on a custom agent pool or a default agent pool
+            pool: server
+            timeoutInMinutes: 10080
+            steps:
+              - task: ManualValidation@1
+                inputs:
+                  approvers: $(GCP_LOCK_APPROVER)
+                  notifyUsers: ''
+                  allowApproversToApproveTheirOwnRuns: true
+                  instructions: 'Please validate the conflicts found before deployment.'
+                  onTimeout: reject
+                timeoutInMinutes: 10080
+                displayName: 'Manual validation for conflicts'
+
+    - stage: Deploy_${{ dep.environment }}
+      displayName: 'Deploy ${{ dep.environment }}'
+      variables:
+        - group: ${{ dep.library }}
+        - name: TABLES_CHANGED_ARTIFACT_NAME
+          value: 'tables_changed_${{ dep.environment }}_$(System.JobAttempt)'
+      dependsOn:
+        - CI
+        - ${{ if eq(dep.environment, 'DESA') }}:
+          - PreDeploy_DESA
+        - ${{ if eq(dep.environment, 'TEST') }}:
+          - PostDeploy_DESA
+        - ${{ if eq(dep.environment, 'PROD') }}:
+          - PostDeploy_TEST
+      lockBehavior: sequential
+      jobs:
+        - deployment: 'Deploy'
+          pool:
+            demands:
+              - agent-name -equals dso
+          variables:
+            ${{ if eq(dep.environment, 'DESA') }}:
+              CheckLocks_BigQuery_Conflicts: $[ stageDependencies.PreDeploy_${{ dep.environment }}.CheckLocks.outputs['bigquery.conflicts'] ]
+          environment: '${{ dep.environment }}'
+          strategy:
+            runOnce:
+              preDeploy:
+                steps:
+                  - download: current
+                    artifact: files_changed
+                    displayName: Download files changed in PR
+                  - template: ../utils/gcp/wif-temp-login.yaml
+                    parameters:
+                      GCLOUD_LOGIN: true
+                  - script: |
+                      set -euox pipefail
+                      files_changed="$(find "$(Pipeline.Workspace)/files_changed" -type f)"
+                      unique_folders="$(echo "$files_changed" | grep -oP 'ddls/[^/]+/[^/]+/[^/]+' | sort -u)"
+                      tables_changed=()
+                      IFS=$'\n'
+                      for folder in ${unique_folders[@]}; do
+                        folder_with_project_id="$(echo "$folder" | sed -e "s/\/raw\//\/$(RAW_PROJECT_ID)\//" -e "s/\/staging\//\/$(STAGING_PROJECT_ID)\//" -e "s/\/analytics\//\/$(ANALYTICS_PROJECT_ID)\//")"
+                        project_id="$(echo "$folder_with_project_id" | cut -d'/' -f2)"
+                        dataset_id="$(echo "$folder_with_project_id" | cut -d'/' -f3)"
+                        table_id="$(echo "$folder_with_project_id" | cut -d'/' -f4)"
+
+                        set +e
+                        table_info="$(bq show --headless --quiet --format=json --project_id="$project_id" "${dataset_id}.${table_id}")"
+                        return_code="$?"
+                        set -e
+
+                        if [[ "$return_code" == "2" ]]; then
+                          echo "Table ${project_id}.${dataset_id}.${table_id} doesn't exist, assuming it has no locks"
+                          id="${project_id}:${dataset_id}.${table_id}"
+                          table_info="$(jq -cn --arg id "$id" --arg project_id "$project_id" --arg dataset_id "$dataset_id" --arg table_id "$table_id" --arg folder "$folder" '{id: $id, tableReference: {projectId: $project_id, datasetId: $dataset_id, tableId: $table_id}, labels: {}, folder: $folder}')"
+                          tables_changed+=("$table_info")
+                          continue
+                        fi
+
+                        first_line="$(echo "$table_info" | head -n 1)"
+                        if [[ "$first_line" == "WARNING:"* ]]; then
+                          table_info="$(echo "$table_info" | tail -n +2)"
+                        fi
+
+                        table_info="$(echo "$table_info" | jq -cr --arg folder "$folder" '{id: .id, tableReference: .tableReference, labels: (.labels // {}), folder: $folder}')"
+                        # Cast locked label to boolean
+                        table_info="$(echo "$table_info" | jq -cr '.labels["locked"] = ((.labels["locked"] | tostring | ascii_downcase) == "true")')"
+
+                        tables_changed+=("$table_info")
+                      done
+                      unset IFS
+
+                      tables_json=$(printf '%s\n' "${tables_changed[@]}" | jq -cs '.')
+                      mkdir -p "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)"
+                      echo "$tables_json" > "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json"
+                    displayName: Get tables changed in PR
+                  - ${{ if eq(dep.environment, 'DESA') }}:
+                    - script: |
+                        # Verificar conflictos: si no existen conflictos, asigna el lock del PR actual y continua con el despliegue
+                        # Si existen conflictos, falla y resetea el stage actual -> de vuelta a CheckLocks
+                        set -euox pipefail
+
+                        repository_name="$(echo "$(Build.Repository.Name)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63)"
+
+                        tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                        IFS=$'\n'
+                        for table in ${tables_changed[@]}; do
+                          id="$(echo "$table" | jq -r '.id')"
+                          echo "Testing table $id"
+
+                          is_locked="$(echo "$table" | jq -r '.labels["locked"]')"
+                          if [[ "$is_locked" == "true" ]]; then
+                            pr_number="$(echo "$table" | jq -r '.labels["pr_number"]')"
+                            if [[ "$pr_number" == "$(System.PullRequest.PullRequestNumber)" ]]; then
+                              echo "Table $id is locked by the current PR, ignoring"
+                              continue
+                            fi
+
+                            echo "Table $id is locked and can't override, failing..."
+                            exit 1
+                          fi
+
+                          echo "Table $id is not locked, acquiring lock..."
+                          project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                          dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                          table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+
+                          set +e
+                          bq update --headless --quiet --project_id="$project_id" --set_label="locked:true" --set_label="repository:$repository_name" --set_label="pr_number:$(System.PullRequest.PullRequestNumber)" "${dataset_id}.${table_id}"
+                          return_code="$?"
+                          set -e
+
+                          if [[ "$return_code" == "2" ]]; then
+                            bq mk --headless --quiet --table --project_id="$project_id" --label="locked:true" --label="repository:$repository_name" --label="pr_number:$(System.PullRequest.PullRequestNumber)" "${dataset_id}.${table_id}"
+                          fi
+
+                          echo "Waiting for lock to be acquired..."
+                          sleep 5
+                          table_info="$(bq show --headless --quiet --format=json --project_id="$project_id" "${dataset_id}.${table_id}")"
+                          first_line="$(echo "$table_info" | head -n 1)"
+                          if [[ "$first_line" == "WARNING:"* ]]; then
+                            table_info="$(echo "$table_info" | tail -n +2)"
+                          fi
+                          pr_number="$(echo "$table_info" | jq -r '.labels["pr_number"]')"
+                          if [[ "$pr_number" == "$(System.PullRequest.PullRequestNumber)" ]]; then
+                            echo "Table ${project_id}.${dataset_id}.${table_id} locked successfully"
+                          else
+                            echo "Table ${project_id}.${dataset_id}.${table_id} couldn't be locked, failing..."
+                            exit 1
+                          fi
+                        done
+                        unset IFS
+                      condition: and(succeeded(), eq(variables['CheckLocks_BigQuery_Conflicts'], 'false'))
+                      displayName: Check for locks in BigQuery tables
+                  - script: |
+                      # Asignamos el lock del PR actual, sobreescribiendo el existente
+                      # Encontrar el/los conficto/s, hacerles rollback a esos PRs
+                      # Proceder con el despliegue de este PR
+                      set -euox pipefail
+
+                      repository_name="$(echo "$(Build.Repository.Name)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63)"
+
+                      tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                      IFS=$'\n'
+                      for table in ${tables_changed[@]}; do
+                        id="$(echo "$table" | jq -r '.id')"
+                        echo "Acquiring lock for table $id"
+
+                        project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                        dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                        table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+
+                        set +e
+                        bq update --headless --quiet --project_id="$project_id" --set_label="locked:true" --set_label="repository:$repository_name" --set_label="pr_number:$(System.PullRequest.PullRequestNumber)" "${dataset_id}.${table_id}"
+                        return_code="$?"
+                        set -e
+
+                        if [[ "$return_code" == "2" ]]; then
+                          bq mk --headless --quiet --table --project_id="$project_id" --label="locked:true" --label="repository:$repository_name" --label="pr_number:$(System.PullRequest.PullRequestNumber)" "${dataset_id}.${table_id}"
+                        fi
+
+                        echo "Waiting for lock to be acquired..."
+                        sleep 5
+
+                        table_info="$(bq show --headless --quiet --format=json --project_id="$project_id" "${dataset_id}.${table_id}")"
+                        first_line="$(echo "$table_info" | head -n 1)"
+                        if [[ "$first_line" == "WARNING:"* ]]; then
+                          table_info="$(echo "$table_info" | tail -n +2)"
+                        fi
+                        pr_number="$(echo "$table_info" | jq -r '.labels["pr_number"]')"
+                        if [[ "$pr_number" == "$(System.PullRequest.PullRequestNumber)" ]]; then
+                          echo "Table ${project_id}.${dataset_id}.${table_id} locked successfully"
+                        else
+                          echo "Table ${project_id}.${dataset_id}.${table_id} couldn't be locked, failing..."
+                          exit 1
+                        fi
+                      done
+                      unset IFS
+                    ${{ if eq(dep.environment, 'DESA') }}:
+                      condition: and(succeeded(), eq(variables['CheckLocks_BigQuery_Conflicts'], 'true'))
+                    displayName: Set locks in BigQuery tables
+                  - script: |
+                      set -euox pipefail
+
+                      tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                      updated_tables=()
+                      IFS=$'\n'
+                      for table in ${tables_changed[@]}; do
+                        id="$(echo "$table" | jq -r '.id')"
+                        echo "Updating metadata for $id"
+
+                        project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                        dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                        table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+
+                        set +e
+                        table_info="$(bq show --headless --quiet --format=json --project_id="$project_id" "${dataset_id}.${table_id}")"
+                        return_code="$?"
+                        set -e
+
+                        if [[ "$return_code" == "2" ]]; then
+                          echo "Table $id doesn't exist, assuming it has no locks"
+                          tables_changed+=("$table")
+                          continue
+                        fi
+
+                        first_line="$(echo "$table_info" | head -n 1)"
+                        if [[ "$first_line" == "WARNING:"* ]]; then
+                          table_info="$(echo "$table_info" | tail -n +2)"
+                        fi
+
+                        table="$(echo "$table" | jq -cr --argjson table_info "$table_info" '.labels = ($table_info.labels // {})')"
+                        # Cast locked label to boolean
+                        table="$(echo "$table" | jq -cr '.labels["locked"] = ((.labels["locked"] | tostring | ascii_downcase) == "true")')"
+
+                        updated_tables+=("$table")
+                      done
+                      unset IFS
+
+                      tables_json=$(printf '%s\n' "${updated_tables[@]}" | jq -cs '.')
+                      echo "$tables_json" > "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json"
+                    displayName: Update metadata in tables changed JSON
+                  - publish: $(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json
+                    artifact: $(TABLES_CHANGED_ARTIFACT_NAME)
+                    displayName: Publish tables changed JSON
+              deploy:
+                steps:
+                  - download: current
+                    artifact: files_changed
+                    displayName: Download files changed in PR
+                  - download: current
+                    artifact: $(TABLES_CHANGED_ARTIFACT_NAME)
+                    displayName: Download tables changed JSON
+                  - template: ../utils/gcp/wif-temp-login.yaml
+                    parameters:
+                      GCLOUD_LOGIN: true
+                  - script: |
+                      set -euox pipefail
+
+                      repository_name="$(echo "$(Build.Repository.Name)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63)"
+
+                      tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                      IFS=$'\n'
+                      for table in ${tables_changed[@]}; do
+                        id="$(echo "$table" | jq -r '.id')"
+                        folder="$(echo "$table" | jq -r '.folder')"
+                        project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                        dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                        table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+                        sql_files="$(find "$(Pipeline.Workspace)/files_changed/$folder" -type f -name "*.sql")"
+                        for file in ${sql_files[@]}; do
+                          echo "Deploying $file"
+                          bq query --headless --quiet --project_id="$project_id" --use_legacy_sql=false "DROP TABLE IF EXISTS \`${dataset_id}.${table_id}\`;"
+                          sleep 5
+                          bq query --headless --quiet --project_id="$project_id" --use_legacy_sql=false < "$file"
+                        done
+                      done
+                      unset IFS
+                    displayName: Deploy
+              on:
+                failure:
+                  steps:
+                    - download: current
+                      artifact: $(TABLES_CHANGED_ARTIFACT_NAME)
+                      displayName: Download tables changed JSON
+                    - template: ../utils/gcp/wif-temp-login.yaml
+                      parameters:
+                        GCLOUD_LOGIN: true
+                    - script: |
+                        set -euox pipefail
+
+                        tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                        IFS=$'\n'
+                        for table in ${tables_changed[@]}; do
+                          id="$(echo "$table" | jq -r '.id')"
+                          project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                          dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                          table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+                          pr_number="$(echo "$table" | jq -r '.labels["pr_number"]')"
+                          if [[ "$pr_number" != "$(System.PullRequest.PullRequestNumber)" ]]; then
+                            echo "Table $id wasn't locked by the current PR, ignoring"
+                            continue
+                          fi
+                          echo "Unlocking table $id after failure"
+                          bq update --headless --quiet --project_id="$project_id" --clear_label="locked" --clear_label="repository" --clear_label="pr_number" "${dataset_id}.${table_id}"
+                        done
+                        unset IFS
+                      displayName: Remove locks from tables
+                success:
+                  steps:
+                    - download: current
+                      artifact: files_changed
+                    - download: current
+                      artifact: $(TABLES_CHANGED_ARTIFACT_NAME)
+                      displayName: Download tables changed JSON
+                    - template: ../utils/gcp/wif-temp-login.yaml
+                      parameters:
+                        GCLOUD_LOGIN: true
+                    - script: |
+                        set -euox pipefail
+
+                        repository_name="$(echo "$(Build.Repository.Name)" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63)"
+
+                        tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                        IFS=$'\n'
+                        for table in ${tables_changed[@]}; do
+                          id="$(echo "$table" | jq -r '.id')"
+                          project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                          dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                          table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+                          echo "Re-locking table $id after deployment"
+                          bq update --headless --quiet --project_id="$project_id" --set_label="locked:true" --set_label="repository:$repository_name" --set_label="pr_number:$(System.PullRequest.PullRequestNumber)" "${dataset_id}.${table_id}"
+                        done
+                        unset IFS
+                      displayName: Ensure locks are set for tables
+                    - ${{ if eq(dep.environment, 'PROD') }}:
+                      - script: |
+                          repository_name="$(echo "$(Build.Repository.Name)" | cut -d'/' -f2)"
+                          calver_version="$(date +"%Y.%m.%d")"
+                          commit_hash="$(echo "$(System.PullRequest.SourceCommitId)" | cut -c1-7)"
+                          artifact_version="${calver_version}+${commit_hash}"
+                          artifact_name="${repository_name}_v${artifact_version}.tar.gz"
+                          artifact_path="$(Pipeline.Workspace)/$artifact_name"
+                          tar cvzf "$artifact_path" -C "$(Pipeline.Workspace)/files_changed" .
+                          ls -lah "$(Pipeline.Workspace)"
+                          echo "##vso[task.setvariable variable=ARTIFACT_VERSION]$artifact_version"
+                          echo "##vso[task.setvariable variable=ARTIFACT_PATH]$artifact_path"
+                        displayName: Compress files changed in PR
+                      - template: ../package/nexus/upload-artifact-generic.yaml
+                        parameters:
+                          NEXUS_URL: $(NEXUS_URL)
+                          NEXUS_USERNAME: $(NEXUS_USERNAME)
+                          NEXUS_PASSWORD: $(NEXUS_PASSWORD)
+                          NEXUS_REPOSITORY: $(NEXUS_REPOSITORY)
+                          ARTIFACT_VERSION: $(ARTIFACT_VERSION)
+                          ARTIFACT_PATH: $(ARTIFACT_PATH)
+                      - script: |
+                          gh pr merge "$(System.PullRequest.PullRequestNumber)" -R "$(System.PullRequest.SourceRepositoryURI)" --squash --delete-branch --match-head-commit "$(System.PullRequest.SourceCommitId)"
+                        env:
+                          GH_TOKEN: $(GITHUB_TOKEN)
+                        displayName: Merge PR
+
+    - stage: PostDeploy_${{ dep.environment }}
+      displayName: 'PostDeploy ${{ dep.environment }}'
+      variables:
+        - group: ${{ dep.library }}
+        - name: COMMITTER_EMAIL
+          value: $[ stageDependencies.CI.Continuous_Integration.outputs['committer_info.email'] ]
+        - name: TABLES_CHANGED_ARTIFACT_NAME
+          value: 'tables_changed_${{ dep.environment }}_$(System.JobAttempt)'
+        - name: DEPLOY_RESULT
+          value: $[ stageDependencies.Deploy_${{ dep.environment }}.Deploy.result ]
+      dependsOn:
+        - CI
+        - Deploy_${{ dep.environment }}
+      ${{ if in(dep.environment, 'TEST', 'PROD') }}:
+        condition: and(not(canceled()), succeededOrFailed('Deploy_${{ dep.environment }}'))
+      ${{ if eq(dep.environment, 'PROD') }}:
+        lockBehavior: sequential
+      jobs:
+        - ${{ if ne(dep.environment, 'DESA') }}:
+          - ${{ each inner_dep in parameters.DEPLOYMENTS }}:
+            - ? ${{ if or(
+                  eq(inner_dep.environment, 'DESA'),
+                  and(in(inner_dep.environment, 'TEST', 'PROD'), eq(dep.environment, 'PROD'))
+                )}}
+              :
+              - job: Unlock_${{ inner_dep.environment }}
+                pool:
+                  demands:
+                    - agent-name -equals dso
+                displayName: 'Unlock ${{ inner_dep.environment }}'
+                variables:
+                  - group: ${{ inner_dep.library }}
+                  - name: TABLES_CHANGED_ARTIFACT_NAME
+                    value: 'tables_changed_${{ inner_dep.environment }}_$(System.JobAttempt)'
+                dependsOn:
+                  - ${{ if eq(inner_dep.environment, 'TEST') }}:
+                      - Unlock_DESA
+                  - ${{ if eq(inner_dep.environment, 'PROD') }}:
+                      - Unlock_TEST
+                ${{ if and(eq(dep.environment, 'TEST'), eq(inner_dep.environment, 'DESA')) }}:
+                  condition: and(not(canceled()), in(variables['DEPLOY_RESULT'], 'Failed'))
+                steps:
+                  - download: current
+                    artifact: $(TABLES_CHANGED_ARTIFACT_NAME)
+                    displayName: Download tables changed JSON
+                  - template: ../utils/gcp/wif-temp-login.yaml
+                    parameters:
+                      GCLOUD_LOGIN: true
+                  - script: |
+                      set -euox pipefail
+
+                      tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                      updated_tables=()
+                      IFS=$'\n'
+                      for table in ${tables_changed[@]}; do
+                        id="$(echo "$table" | jq -r '.id')"
+                        echo "Updating metadata for $id"
+
+                        project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                        dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                        table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+
+                        set +e
+                        table_info="$(bq show --headless --quiet --format=json --project_id="$project_id" "${dataset_id}.${table_id}")"
+                        return_code="$?"
+                        set -e
+
+                        if [[ "$return_code" == "2" ]]; then
+                          echo "Table $id doesn't exist, assuming it has no locks"
+                          tables_changed+=("$table")
+                          continue
+                        fi
+
+                        first_line="$(echo "$table_info" | head -n 1)"
+                        if [[ "$first_line" == "WARNING:"* ]]; then
+                          table_info="$(echo "$table_info" | tail -n +2)"
+                        fi
+
+                        table="$(echo "$table" | jq -cr --argjson table_info "$table_info" '.labels = ($table_info.labels // {})')"
+                        # Cast locked label to boolean
+                        table="$(echo "$table" | jq -cr '.labels["locked"] = ((.labels["locked"] | tostring | ascii_downcase) == "true")')"
+
+                        updated_tables+=("$table")
+                      done
+                      unset IFS
+
+                      tables_json=$(printf '%s\n' "${updated_tables[@]}" | jq -cs '.')
+                      echo "$tables_json" > "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json"
+                    displayName: Update metadata in tables changed JSON
+                  - script: |
+                      set -euox pipefail
+
+                      tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                      IFS=$'\n'
+                      for table in ${tables_changed[@]}; do
+                        id="$(echo "$table" | jq -r '.id')"
+                        project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                        dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                        table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+                        pr_number="$(echo "$table" | jq -r '.labels["pr_number"]')"
+                        if [[ "$pr_number" != "$(System.PullRequest.PullRequestNumber)" ]]; then
+                          echo "Table $id wasn't locked by the current PR, ignoring"
+                          continue
+                        fi
+                        echo "Releasing locks for table $id"
+                        bq update --headless --quiet --project_id="$project_id" --clear_label="locked" --clear_label="repository" --clear_label="pr_number" "${dataset_id}.${table_id}"
+                      done
+                      unset IFS
+                    displayName: Remove locks from tables
+        # TODO: Remove this in phase 2 for production certification and automatic rollbacks
+        - ${{ if ne(dep.environment, 'PROD') }}:
+          - job: Certification
+            ${{ if in(dep.environment, 'DESA', 'TEST') }}:
+              condition: and(not(canceled()), in(variables['DEPLOY_RESULT'], 'Succeeded', 'SucceededWithIssues'))
+            # IMPORTANT: This job must be run on a server pool (serverless) to allow manual validation, this shouldn't be run on a custom agent pool or a default agent pool
+            pool: server
+            timeoutInMinutes: ${{ dep.certification.timeoutInMinutes }}
+            steps:
+              - task: ManualValidation@1
+                inputs:
+                  # TODO: Use the correct groups for each environment
+                  ${{ if eq(dep.environment, 'DESA') }}:
+                    approvers: $(COMMITTER_EMAIL)
+                  ${{ else }}:
+                    approvers: $(CERTIFICATION_APPROVER)
+                  notifyUsers: ''
+                  allowApproversToApproveTheirOwnRuns: true
+                  instructions: 'Please certify the deployment to continue with next stage.'
+                  onTimeout: reject
+                timeoutInMinutes: ${{ dep.certification.timeoutInMinutes }}
+                displayName: 'Certify current environment'
+          - ${{ each inner_dep in parameters.DEPLOYMENTS }}:
+            - ? ${{ if or(
+                  and(eq(dep.environment, 'DESA'), in(inner_dep.environment, 'DESA')),
+                  and(eq(dep.environment, 'TEST'), in(inner_dep.environment, 'DESA', 'TEST')),
+                  and(eq(dep.environment, 'PROD'), in(inner_dep.environment, 'DESA', 'TEST', 'PROD'))
+                )}}
+              :
+              - job: Rollback_${{ inner_dep.environment }}
+                pool:
+                  demands:
+                    - agent-name -equals dso
+                displayName: 'Rollback ${{ inner_dep.environment }}'
+                variables:
+                  - group: ${{ inner_dep.library }}
+                  - name: TABLES_CHANGED_ARTIFACT_NAME
+                    value: 'tables_changed_${{ inner_dep.environment }}_$(System.JobAttempt)'
+                dependsOn:
+                  - Certification
+                  - ${{ if eq(inner_dep.environment, 'TEST') }}:
+                    - Rollback_DESA
+                  - ${{ if eq(inner_dep.environment, 'PROD') }}:
+                    - Rollback_TEST
+                condition: failed('Certification')
+                steps:
+                  - download: current
+                    artifact: $(TABLES_CHANGED_ARTIFACT_NAME)
+                    displayName: Download tables changed JSON
+                  - template: ../utils/gcp/wif-temp-login.yaml
+                    parameters:
+                      GCLOUD_LOGIN: true
+                  - script: |
+                      set -euox pipefail
+
+                      tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                      updated_tables=()
+                      IFS=$'\n'
+                      for table in ${tables_changed[@]}; do
+                        id="$(echo "$table" | jq -r '.id')"
+                        echo "Updating metadata for $id"
+
+                        project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                        dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                        table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+
+                        set +e
+                        table_info="$(bq show --headless --quiet --format=json --project_id="$project_id" "${dataset_id}.${table_id}")"
+                        return_code="$?"
+                        set -e
+
+                        if [[ "$return_code" == "2" ]]; then
+                          echo "Table $id doesn't exist, assuming it has no locks"
+                          tables_changed+=("$table")
+                          continue
+                        fi
+
+                        first_line="$(echo "$table_info" | head -n 1)"
+                        if [[ "$first_line" == "WARNING:"* ]]; then
+                          table_info="$(echo "$table_info" | tail -n +2)"
+                        fi
+
+                        table="$(echo "$table" | jq -cr --argjson table_info "$table_info" '.labels = ($table_info.labels // {})')"
+                        # Cast locked label to boolean
+                        table="$(echo "$table" | jq -cr '.labels["locked"] = ((.labels["locked"] | tostring | ascii_downcase) == "true")')"
+
+                        updated_tables+=("$table")
+                      done
+                      unset IFS
+
+                      tables_json=$(printf '%s\n' "${updated_tables[@]}" | jq -cs '.')
+                      echo "$tables_json" > "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json"
+                    displayName: Update metadata in tables changed JSON
+                  - script: |
+                      set -euox pipefail
+
+                      tables_changed="$(cat "$(Pipeline.Workspace)/$(TABLES_CHANGED_ARTIFACT_NAME)/data.json" | jq -cr '.[]')"
+                      IFS=$'\n'
+                      for table in ${tables_changed[@]}; do
+                        id="$(echo "$table" | jq -r '.id')"
+                        project_id="$(echo "$table" | jq -r '.tableReference.projectId')"
+                        dataset_id="$(echo "$table" | jq -r '.tableReference.datasetId')"
+                        table_id="$(echo "$table" | jq -r '.tableReference.tableId')"
+                        pr_number="$(echo "$table" | jq -r '.labels["pr_number"]')"
+                        if [[ "$pr_number" != "$(System.PullRequest.PullRequestNumber)" ]]; then
+                          echo "Table $id wasn't locked by the current PR, ignoring"
+                          continue
+                        fi
+                        echo "Releasing locks for table $id"
+                        bq update --headless --quiet --project_id="$project_id" --clear_label="locked" --clear_label="repository" --clear_label="pr_number" "${dataset_id}.${table_id}"
+                      done
+                      unset IFS
+                    displayName: Remove locks from tables
+
+    - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+      - stage: Notification_CD_${{ dep.environment }}
+        dependsOn: Deploy_${{ dep.environment }}
+        condition: succeededOrFailed('Deploy_${{ dep.environment }}')
+        jobs:
+          - job: Email
+            pool:
+              name: Azure Pipelines
+              vmImage: 'windows-latest'
+              demands:
+                - agent-name -equals dso
+            steps:
+              - template: ../notification/email.yaml
+                parameters:
+                  SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                  SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                  SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                  SMTP_PASSWORD: $(SMTP_PASSWORD)
+                  SMTP_SUBJECT: 'CD | $(System.TeamProject)/$(Build.DefinitionName) | ENV:$(System.PullRequest.targetBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                  SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(System.PullRequest.SourceBranch)
+                    Target branch:$(System.PullRequest.targetBranchName)
+                    Build number:$(Build.BuildNumber)
+                    Build URI:$(Build.BuildUri)
+                  SMTP_ADD_ATTACHMENT: true

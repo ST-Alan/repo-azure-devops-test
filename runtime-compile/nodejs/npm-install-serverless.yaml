@@ -1,0 +1,8 @@
+steps:
+- script: |
+    serverless_version=$(jq -r '.devDependencies.serverless // "3.38.0"' package.json)
+    echo "$serverless_version"
+    npm install -g serverless@$serverless_version
+    echo "Serverless version:"
+    serverless -v
+  displayName: Install Serverless

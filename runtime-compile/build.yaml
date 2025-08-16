@@ -1,0 +1,11 @@
+parameters:
+  NODE_VERSION: ''
+  NODE_BLOCK_OLD_VERSION: ''
+  DIRECTORIES_BUILD: [""]
+  NPM_CONFIG_CACHE_PATH: ''
+  NPM_CLEAN_FORCE: ''
+
+steps:
+    - template: ./nodejs/npm-build.yaml
+      parameters:
+        DIRECTORIES_BUILD: ${{ parameters.DIRECTORIES_BUILD }}

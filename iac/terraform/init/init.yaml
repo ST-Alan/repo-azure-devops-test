@@ -1,0 +1,19 @@
+parameters:
+  EXECUTE_STEP: true
+  TF_AMBIENTE: ''
+  TF_REGION: ''
+  ACCOUNT_CT_DEVSECOPS_ACCESSKEY: ''
+  ACCOUNT_CT_DEVSECOPS_SECRETKEY: ''
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+
+steps:
+  - bash: |
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        set -e
+        cd ${{ parameters.WORKING_DIR }}
+        aws configure set aws_access_key_id $(ACCOUNT_CT_DEVSECOPS_ACCESSKEY) && aws configure set aws_secret_access_key $(ACCOUNT_CT_DEVSECOPS_SECRETKEY) && aws configure set default.region $(TF_REGION)
+        aws sts get-caller-identity
+        ls -l
+        terraform init -upgrade
+      fi
+    displayName: 'Terrafom Init'

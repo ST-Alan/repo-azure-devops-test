@@ -1,0 +1,757 @@
+parameters:
+  - name: githubRepository
+    type: string
+    default: ''
+    displayName: 'Nombre del repositorio de GitHub en formato org/repo'
+  - name: criticalThreshold
+    type: string
+    default: '0'
+    displayName: 'Umbral de vulnerabilidades críticas permitidas'
+  - name: highThreshold
+    type: string
+    default: '0'
+    displayName: 'Umbral de vulnerabilidades altas permitidas'
+  - name: mediumThreshold
+    type: string
+    default: '1000'
+    displayName: 'Umbral de vulnerabilidades medias permitidas'
+  - name: lowThreshold
+    type: string
+    default: '2000'
+    displayName: 'Umbral de vulnerabilidades bajas permitidas'
+  - name: dependabotCriticalThreshold
+    type: string
+    default: '0'
+    displayName: 'Umbral de alertas Dependabot críticas (BLOQUEA PIPELINE)'
+  - name: dependabotHighThreshold
+    type: string
+    default: '0'
+    displayName: 'Umbral de alertas Dependabot altas (BLOQUEA PIPELINE)'
+  - name: dependabotMediumThreshold
+    type: string
+    default: '1000'
+    displayName: 'Umbral de alertas Dependabot medias (BLOQUEA PIPELINE)'
+  - name: dependabotLowThreshold
+    type: string
+    default: '2000'
+    displayName: 'Umbral de alertas Dependabot bajas (BLOQUEA PIPELINE)'
+  - name: secretScanningThreshold
+    type: string
+    default: '0'
+    displayName: 'Umbral de alertas de Secret Scanning (BLOQUEA PIPELINE)'
+
+stages:
+- stage: CheckGitHubSecurity
+  displayName: 'Check GitHub Security Alerts'
+  jobs:
+  - job: SecurityValidation
+    displayName: 'Validar alertas de seguridad'
+    pool:
+      demands:
+        - agent-name -equals dso
+    steps:
+      - checkout: self
+        fetchDepth: 1
+        displayName: 'Checkout código'
+
+      - task: PowerShell@2
+        displayName: 'Detectar repositorio automáticamente'
+        inputs:
+          targetType: 'inline'
+          script: |
+            Write-Host "🔍 Detectando repositorio automáticamente..."
+            
+            $repoName = "$(Build.Repository.Name)"
+            Write-Host "Build.Repository.Name: $repoName"
+            
+            $repoUri = "$(Build.Repository.Uri)"
+            Write-Host "Build.Repository.Uri: $repoUri"
+            
+            $githubRepo = ""
+            
+            if ($repoName -and $repoName -ne "$(Build.Repository.Name)" -and $repoName.Contains("/")) {
+                $githubRepo = $repoName
+                Write-Host "✅ Usando Build.Repository.Name: $githubRepo"
+            } elseif ($repoUri -and $repoUri.Contains("github.com")) {
+                if ($repoUri -match "github\.com[/:](.*?)/(.*?)(\.git)?/?$") {
+                    $org = $matches[1]
+                    $repo = $matches[2]
+                    $githubRepo = "$org/$repo"
+                    Write-Host "✅ Extraído de URI: $githubRepo"
+                }
+            } elseif ("${{ parameters.githubRepository }}" -ne "") {
+                $githubRepo = "${{ parameters.githubRepository }}"
+                Write-Host "✅ Usando parámetro: $githubRepo"
+            }
+            
+            if ($githubRepo -eq "" -or -not $githubRepo.Contains("/")) {
+                Write-Host "❌ No se pudo detectar el repositorio GitHub automáticamente"
+                Write-Host "ℹ️ Valores disponibles:"
+                Write-Host "   Build.Repository.Name: $(Build.Repository.Name)"
+                Write-Host "   Build.Repository.Uri: $(Build.Repository.Uri)"
+                Write-Host "   Build.Repository.Provider: $(Build.Repository.Provider)"
+                Write-Host "   System.TeamProject: $(System.TeamProject)"
+                Write-Host ""
+                Write-Host "⚠️ Configuración manual requerida:"
+                Write-Host "   Agrega githubRepository: 'tu-org/tu-repo' en los parámetros del template"
+                exit 1
+            }
+            
+            Write-Host "🎯 Repositorio GitHub detectado: $githubRepo"
+            Write-Host "##vso[task.setvariable variable=GitHubRepository]$githubRepo"
+
+      - task: PowerShell@2
+        displayName: 'DEBUG: Verificar configuración'
+        inputs:
+          targetType: 'inline'
+          script: |
+            Write-Host "🔍 DEBUG: Configuración final..."
+            Write-Host "✅ Repositorio GitHub: $(GitHubRepository)"
+            Write-Host "📊 Umbrales configurados:"
+            Write-Host "   CodeQL - Críticas: ${{ parameters.criticalThreshold }}, Altas: ${{ parameters.highThreshold }}"
+            Write-Host "   Dependabot - Críticas: ${{ parameters.dependabotCriticalThreshold }}, Altas: ${{ parameters.dependabotHighThreshold }}"
+            Write-Host "   Secret Scanning: ${{ parameters.secretScanningThreshold }}"
+
+      - task: PowerShell@2
+        displayName: 'Detectar rama actual'
+        inputs:
+          targetType: 'inline'
+          script: |
+            Write-Host "🔍 Detectando rama actual..."
+            
+            $sourceBranch = "$(Build.SourceBranchName)"
+            $prSourceBranch = "$(System.PullRequest.SourceBranch)"
+            $buildReason = "$(Build.Reason)"
+            
+            Write-Host "Build.SourceBranchName: $sourceBranch"
+            Write-Host "System.PullRequest.SourceBranch: $prSourceBranch"
+            Write-Host "Build.Reason: $buildReason"
+            
+            if ($buildReason -eq "PullRequest" -and $prSourceBranch) {
+                $targetBranch = $prSourceBranch -replace "refs/heads/", ""
+                Write-Host "🎯 PR detectado - Rama: $targetBranch"
+            } else {
+                $targetBranch = $sourceBranch -replace "refs/heads/", ""
+                Write-Host "🎯 Build normal - Rama: $targetBranch"
+            }
+            
+            Write-Host "✅ Rama final: $targetBranch"
+            Write-Host "##vso[task.setvariable variable=DetectedBranch]$targetBranch"
+
+      - task: PowerShell@2
+        displayName: 'Consultar alertas CodeQL (BLOQUEA PIPELINE)'
+        inputs:
+          targetType: 'inline'
+          script: |
+            Write-Host "🔎 Consultando alertas CodeQL (BLOQUEA PIPELINE)"
+            
+            $repo = "$(GitHubRepository)"
+            $token = "$(GITHUB_TOKEN)"
+            $branch = "$(DetectedBranch)"
+            
+            Write-Host "🎯 Repositorio: $repo"
+            Write-Host "🎯 Rama: $branch"
+            
+            $headers = @{
+                "Accept" = "application/vnd.github.v3+json"
+                "Authorization" = "Bearer $token"
+            }
+            
+            $url = "https://api.github.com/repos/$repo/code-scanning/alerts?ref=refs/heads/$branch&state=open&per_page=100"
+            
+            try {
+                Write-Host "🔍 Consultando: $url"
+                $response = Invoke-RestMethod -Uri $url -Headers $headers -Method Get
+                
+                if ($response -eq $null) {
+                    Write-Host "⚠️ CodeQL: Respuesta nula de la API"
+                    $count = 0
+                } else {
+                    $count = $response.Count
+                    if ($count -eq $null) { $count = 0 }
+                }
+                
+                Write-Host "📊 Alertas CodeQL: $count"
+                
+                if ($count -gt 0) {
+                    # Usar misma lógica que Dependabot para contar severidades
+                    $critical = ($response | Where-Object { 
+                        ($_.rule.security_severity_level -eq "critical") -or 
+                        ($_.rule.severity -eq "critical") -or
+                        ($_.severity -eq "critical")
+                    }).Count
+                    
+                    $high = ($response | Where-Object { 
+                        ($_.rule.security_severity_level -eq "high") -or 
+                        ($_.rule.severity -eq "high") -or
+                        ($_.severity -eq "high")
+                    }).Count
+                    
+                    $medium = ($response | Where-Object { 
+                        ($_.rule.security_severity_level -eq "medium") -or 
+                        ($_.rule.severity -eq "medium") -or
+                        ($_.severity -eq "medium")
+                    }).Count
+                    
+                    $low = ($response | Where-Object { 
+                        ($_.rule.security_severity_level -eq "low") -or 
+                        ($_.rule.severity -eq "low") -or
+                        ($_.severity -eq "low")
+                    }).Count
+                    
+                    # Si no hay severidades definidas, clasificar por heurística
+                    $unclassified = $count - $critical - $high - $medium - $low
+                    if ($unclassified -gt 0) {
+                        Write-Host "🔍 DEBUG: $unclassified alertas sin severidad definida, aplicando clasificación heurística..."
+                        
+                        foreach ($alert in $response) {
+                            $hasSeverity = $false
+                            
+                            # Verificar si ya tiene severidad
+                            if (($alert.rule.security_severity_level) -or ($alert.rule.severity) -or ($alert.severity)) {
+                                $hasSeverity = $true
+                            }
+                            
+                            if (-not $hasSeverity -and $alert.rule.id) {
+                                $ruleId = $alert.rule.id.ToLower()
+                                
+                                # Aplicar clasificación heurística
+                                if ($ruleId -match "sql-injection|command-injection|code-injection|xxe|deserialization") {
+                                    $critical++
+                                }
+                                elseif ($ruleId -match "xss|csrf|path-traversal|unsafe-url-forward|hardcoded-credentials") {
+                                    $high++
+                                }
+                                elseif ($ruleId -match "weak-crypto|information-exposure|weak-password|improper-validation") {
+                                    $medium++
+                                }
+                                else {
+                                    $low++
+                                }
+                            }
+                        }
+                    }
+                    
+                    Write-Host ""
+                    Write-Host "=== 🛡️ ALERTAS CODEQL ENCONTRADAS ==="
+                    Write-Host "🚨 Críticas: $critical (umbral: ${{ parameters.criticalThreshold }})"
+                    Write-Host "🔴 Altas: $high (umbral: ${{ parameters.highThreshold }})"
+                    Write-Host "🟡 Medias: $medium (umbral: ${{ parameters.mediumThreshold }})"
+                    Write-Host "🟢 Bajas: $low (umbral: ${{ parameters.lowThreshold }})"
+                    Write-Host "📊 Total: $count"
+                    Write-Host "========================================="
+                    
+                    $exceeded = $false
+                    $reasons = @()
+                    
+                    if ($critical -gt ${{ parameters.criticalThreshold }}) { 
+                        $exceeded = $true
+                        $reasons += "Críticas:$critical/${{ parameters.criticalThreshold }}" 
+                    }
+                    if ($high -gt ${{ parameters.highThreshold }}) { 
+                        $exceeded = $true
+                        $reasons += "Altas:$high/${{ parameters.highThreshold }}" 
+                    }
+                    if ($medium -gt ${{ parameters.mediumThreshold }}) { 
+                        $exceeded = $true
+                        $reasons += "Medias:$medium/${{ parameters.mediumThreshold }}" 
+                    }
+                    if ($low -gt ${{ parameters.lowThreshold }}) { 
+                        $exceeded = $true
+                        $reasons += "Bajas:$low/${{ parameters.lowThreshold }}" 
+                    }
+                    
+                    if ($exceeded) {
+                        $reasonsText = $reasons -join " "
+                        Write-Host "❌ UMBRALES CODEQL EXCEDIDOS: $reasonsText"
+                        Write-Host "🔒 ESTO BLOQUEARÁ EL PIPELINE"
+                    } else {
+                        Write-Host "✅ CodeQL: Dentro de umbrales"
+                        $reasonsText = ""
+                    }
+                    
+                    Write-Host ""
+                    Write-Host "📋 DETALLES DE CODEQL:"
+                    try {
+                        $maxShow = [Math]::Min(10, $count)
+                        for ($i = 0; $i -lt $maxShow; $i++) {
+                            $alert = $response[$i]
+                            if ($alert) {
+                                $ruleName = if ($alert.rule -and $alert.rule.name) { $alert.rule.name } else { "Regla desconocida" }
+                                $ruleId = if ($alert.rule -and $alert.rule.id) { $alert.rule.id } else { "ID desconocido" }
+                                
+                                # Determinar severidad para mostrar
+                                $displaySeverity = "unknown"
+                                if ($alert.rule.security_severity_level) {
+                                    $displaySeverity = $alert.rule.security_severity_level
+                                } elseif ($alert.rule.severity) {
+                                    $displaySeverity = $alert.rule.severity
+                                } elseif ($alert.severity) {
+                                    $displaySeverity = $alert.severity
+                                } else {
+                                    $displaySeverity = "medium"
+                                }
+                                
+                                $file = if ($alert.most_recent_instance -and $alert.most_recent_instance.location -and $alert.most_recent_instance.location.path) { 
+                                    $alert.most_recent_instance.location.path 
+                                } else { 
+                                    "ubicación desconocida" 
+                                }
+                                
+                                Write-Host "🔍 $ruleName (Severidad: $displaySeverity) - $ruleId"
+                                Write-Host "    📁 Archivo: $file"
+                            }
+                        }
+                        
+                        if ($count -gt 10) {
+                            Write-Host "... y $($count - 10) alertas más"
+                        }
+                    } catch {
+                        Write-Host "⚠️ No se pudieron mostrar detalles de CodeQL: $($_.Exception.Message)"
+                    }
+                    
+                    Write-Host "🔗 Ver: https://github.com/$repo/security/code-scanning?query=is%3Aopen+branch%3A$branch"
+                    
+                    Write-Host "##vso[task.setvariable variable=CodeQLExceeded]$exceeded"
+                    Write-Host "##vso[task.setvariable variable=CodeQLTotal]$count"
+                    Write-Host "##vso[task.setvariable variable=CodeQLCritical]$critical"
+                    Write-Host "##vso[task.setvariable variable=CodeQLHigh]$high"
+                    Write-Host "##vso[task.setvariable variable=CodeQLMedium]$medium"
+                    Write-Host "##vso[task.setvariable variable=CodeQLLow]$low"
+                    Write-Host "##vso[task.setvariable variable=CodeQLReasons]$reasonsText"
+                } else {
+                    Write-Host "ℹ️ No hay alertas CodeQL"
+                    Write-Host "##vso[task.setvariable variable=CodeQLExceeded]false"
+                    Write-Host "##vso[task.setvariable variable=CodeQLTotal]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLCritical]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLHigh]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLMedium]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLLow]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLReasons]"
+                }
+                
+            } catch {
+                $errorMessage = $_.Exception.Message
+                if (($errorMessage -like "*403*") -or ($errorMessage -like "*404*")) {
+                    Write-Host "⚠️ CodeQL no disponible ($errorMessage) - Continuando..."
+                    Write-Host "##vso[task.setvariable variable=CodeQLExceeded]false"
+                    Write-Host "##vso[task.setvariable variable=CodeQLTotal]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLCritical]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLHigh]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLMedium]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLLow]0"
+                    Write-Host "##vso[task.setvariable variable=CodeQLReasons]"
+                } else {
+                    Write-Host "❌ Error consultando alertas CodeQL: $errorMessage"
+                    exit 1
+                }
+            }
+
+      - task: PowerShell@2
+        displayName: 'Consultar Dependabot (BLOQUEA PIPELINE)'
+        inputs:
+          targetType: 'inline'
+          script: |
+            Write-Host "📦 Consultando alertas Dependabot (BLOQUEA PIPELINE)"
+            
+            $repo = "$(GitHubRepository)"
+            $token = "$(GITHUB_TOKEN)"
+            
+            $headers = @{
+                "Accept" = "application/vnd.github.v3+json"
+                "Authorization" = "Bearer $token"
+            }
+            
+            $url = "https://api.github.com/repos/$repo/dependabot/alerts?state=open&per_page=100"
+            
+            try {
+                $response = Invoke-RestMethod -Uri $url -Headers $headers -Method Get
+                
+                if ($response -eq $null) {
+                    Write-Host "⚠️ Dependabot: Respuesta nula de la API"
+                    $count = 0
+                } else {
+                    $count = $response.Count
+                    if ($count -eq $null) { $count = 0 }
+                }
+                
+                Write-Host "📊 Alertas Dependabot: $count"
+                
+                if ($count -gt 0) {
+                    $critical = ($response | Where-Object { 
+                        ($_.security_advisory.severity -eq "critical") -or 
+                        ($_.security_vulnerability.severity -eq "critical") 
+                    }).Count
+                    $high = ($response | Where-Object { 
+                        ($_.security_advisory.severity -eq "high") -or 
+                        ($_.security_vulnerability.severity -eq "high") 
+                    }).Count
+                    $medium = ($response | Where-Object { 
+                        ($_.security_advisory.severity -eq "medium") -or 
+                        ($_.security_vulnerability.severity -eq "medium") 
+                    }).Count
+                    $low = ($response | Where-Object { 
+                        ($_.security_advisory.severity -eq "low") -or 
+                        ($_.security_vulnerability.severity -eq "low") 
+                    }).Count
+                    
+                    Write-Host ""
+                    Write-Host "=== 📦 ALERTAS DEPENDABOT ENCONTRADAS ==="
+                    Write-Host "🚨 Críticas: $critical (umbral: ${{ parameters.dependabotCriticalThreshold }})"
+                    Write-Host "🔴 Altas: $high (umbral: ${{ parameters.dependabotHighThreshold }})"
+                    Write-Host "🟡 Medias: $medium (umbral: ${{ parameters.dependabotMediumThreshold }})"
+                    Write-Host "🟢 Bajas: $low (umbral: ${{ parameters.dependabotLowThreshold }})"
+                    Write-Host "📊 Total: $count"
+                    Write-Host "========================================="
+                    
+                    $exceeded = $false
+                    $reasons = @()
+                    
+                    if ($critical -gt ${{ parameters.dependabotCriticalThreshold }}) { 
+                        $exceeded = $true
+                        $reasons += "Críticas:$critical/${{ parameters.dependabotCriticalThreshold }}" 
+                    }
+                    if ($high -gt ${{ parameters.dependabotHighThreshold }}) { 
+                        $exceeded = $true
+                        $reasons += "Altas:$high/${{ parameters.dependabotHighThreshold }}" 
+                    }
+                    if ($medium -gt ${{ parameters.dependabotMediumThreshold }}) { 
+                        $exceeded = $true
+                        $reasons += "Medias:$medium/${{ parameters.dependabotMediumThreshold }}" 
+                    }
+                    if ($low -gt ${{ parameters.dependabotLowThreshold }}) { 
+                        $exceeded = $true
+                        $reasons += "Bajas:$low/${{ parameters.dependabotLowThreshold }}" 
+                    }
+                    
+                    if ($exceeded) {
+                        $reasonsText = $reasons -join " "
+                        Write-Host "❌ UMBRALES DEPENDABOT EXCEDIDOS: $reasonsText"
+                        Write-Host "🔒 ESTO BLOQUEARÁ EL PIPELINE"
+                    } else {
+                        Write-Host "✅ Dependabot: Dentro de umbrales"
+                        $reasonsText = ""
+                    }
+                    
+                    Write-Host ""
+                    Write-Host "📋 DETALLES DE DEPENDABOT:"
+                    try {
+                        foreach ($alert in $response) {
+                            if ($alert) {
+                                $package = if ($alert.dependency -and $alert.dependency.package -and $alert.dependency.package.name) { $alert.dependency.package.name } else { "unknown" }
+                                $severity = if ($alert.security_advisory -and $alert.security_advisory.severity) { 
+                                    $alert.security_advisory.severity 
+                                } elseif ($alert.security_vulnerability -and $alert.security_vulnerability.severity) { 
+                                    $alert.security_vulnerability.severity 
+                                } else { 
+                                    "unknown" 
+                                }
+                                $summary = if ($alert.security_advisory -and $alert.security_advisory.summary) { $alert.security_advisory.summary } else { "Sin descripción" }
+                                Write-Host "📦 $package (Severidad: $severity) - $summary"
+                            }
+                        }
+                    } catch {
+                        Write-Host "⚠️ No se pudieron mostrar detalles de Dependabot: $($_.Exception.Message)"
+                    }
+                    
+                    Write-Host "🔗 Ver: https://github.com/$repo/security/dependabot"
+                    
+                    Write-Host "##vso[task.setvariable variable=DependabotExceeded]$exceeded"
+                    Write-Host "##vso[task.setvariable variable=DependabotTotal]$count"
+                    Write-Host "##vso[task.setvariable variable=DependabotCritical]$critical"
+                    Write-Host "##vso[task.setvariable variable=DependabotHigh]$high"
+                    Write-Host "##vso[task.setvariable variable=DependabotMedium]$medium"
+                    Write-Host "##vso[task.setvariable variable=DependabotLow]$low"
+                    Write-Host "##vso[task.setvariable variable=DependabotReasons]$reasonsText"
+                } else {
+                    Write-Host "ℹ️ No hay alertas Dependabot"
+                    Write-Host "##vso[task.setvariable variable=DependabotExceeded]false"
+                    Write-Host "##vso[task.setvariable variable=DependabotTotal]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotCritical]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotHigh]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotMedium]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotLow]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotReasons]"
+                }
+                
+            } catch {
+                $errorMessage = $_.Exception.Message
+                if (($errorMessage -like "*403*") -or ($errorMessage -like "*404*")) {
+                    Write-Host "⚠️ Dependabot no disponible ($errorMessage) - Continuando..."
+                    Write-Host "##vso[task.setvariable variable=DependabotExceeded]false"
+                    Write-Host "##vso[task.setvariable variable=DependabotTotal]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotCritical]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotHigh]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotMedium]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotLow]0"
+                    Write-Host "##vso[task.setvariable variable=DependabotReasons]"
+                } else {
+                    Write-Host "❌ Error consultando alertas Dependabot: $errorMessage"
+                    exit 1
+                }
+            }
+
+      - task: PowerShell@2
+        displayName: 'Consultar Secret Scanning (BLOQUEA PIPELINE)'
+        inputs:
+          targetType: 'inline'
+          script: |
+            Write-Host "🔐 Consultando alertas Secret Scanning (BLOQUEA PIPELINE)"
+            
+            $repo = "$(GitHubRepository)"
+            $token = "$(GITHUB_TOKEN)"
+            
+            $headers = @{
+                "Accept" = "application/vnd.github.v3+json"
+                "Authorization" = "Bearer $token"
+            }
+            
+            $url = "https://api.github.com/repos/$repo/secret-scanning/alerts?state=open&per_page=100"
+            
+            try {
+                $response = Invoke-RestMethod -Uri $url -Headers $headers -Method Get
+                
+                if ($response -eq $null) {
+                    Write-Host "⚠️ Secret Scanning: Respuesta nula de la API"
+                    $count = 0
+                } else {
+                    $count = $response.Count
+                    if ($count -eq $null) { $count = 0 }
+                }
+                
+                Write-Host "📊 Alertas Secret Scanning: $count"
+                
+                if ($count -gt 0) {
+                    Write-Host ""
+                    Write-Host "=== 🔐 ALERTAS SECRET SCANNING ENCONTRADAS ==="
+                    Write-Host "🚨 Total de secrets: $count (umbral: ${{ parameters.secretScanningThreshold }})"
+                    Write-Host "=============================================="
+                    
+                    if ($count -gt ${{ parameters.secretScanningThreshold }}) {
+                        Write-Host "❌ UMBRAL SECRET SCANNING EXCEDIDO: $count > ${{ parameters.secretScanningThreshold }}"
+                        Write-Host "🔒 ESTO BLOQUEARÁ EL PIPELINE"
+                        $exceeded = $true
+                        $reasonsText = "Secrets:$count/${{ parameters.secretScanningThreshold }}"
+                    } else {
+                        Write-Host "✅ Secret Scanning: Dentro del umbral"
+                        $exceeded = $false
+                        $reasonsText = ""
+                    }
+                    
+                    Write-Host ""
+                    Write-Host "📋 DETALLES DE SECRETS:"
+                    Write-Host "🔍 DEBUG - Intentando mostrar detalles..."
+                    
+                    try {
+                        if ($response -is [array]) {
+                            Write-Host "   Procesando como array con $($response.Count) elementos"
+                            for ($i = 0; $i -lt $response.Count; $i++) {
+                                $alert = $response[$i]
+                                Write-Host "   Elemento $i tipo: $($alert.GetType().Name)"
+                                
+                                if ($alert -and $alert.secret_type_display_name) {
+                                    $secretType = $alert.secret_type_display_name
+                                } elseif ($alert -and $alert.secret_type) {
+                                    $secretType = $alert.secret_type
+                                } else {
+                                    $secretType = "unknown"
+                                    Write-Host "     ⚠️ No se encontró secret_type en elemento $i"
+                                }
+                                
+                                if ($alert -and $alert.locations -and $alert.locations -is [array] -and $alert.locations.Count -gt 0 -and $alert.locations[0].path) {
+                                    $location = $alert.locations[0].path
+                                } else {
+                                    $location = "unknown"
+                                    Write-Host "     ⚠️ No se encontró location válida en elemento $i"
+                                    if ($alert.locations) {
+                                        Write-Host "     Locations type: $($alert.locations.GetType().Name)"
+                                        Write-Host "     Locations count: $($alert.locations.Count)"
+                                    }
+                                }
+                                
+                                if ($alert -and $alert.state) {
+                                    $state = $alert.state
+                                } else {
+                                    $state = "unknown"
+                                    Write-Host "     ⚠️ No se encontró state en elemento $i"
+                                }
+                                
+                                Write-Host "🔐 $secretType en $location (Estado: $state)"
+                            }
+                        } else {
+                            Write-Host "   Respuesta no es array, intentando procesar como objeto único"
+                            Write-Host "   Propiedades disponibles: $($response.PSObject.Properties.Name -join ', ')"
+                        }
+                    } catch {
+                        Write-Host "❌ Error mostrando detalles de secrets: $($_.Exception.Message)"
+                        Write-Host "   Stack trace: $($_.Exception.StackTrace)"
+                    }
+                    
+                    Write-Host "🔗 Ver: https://github.com/$repo/security/secret-scanning"
+                    
+                    Write-Host "##vso[task.setvariable variable=SecretsExceeded]$exceeded"
+                    Write-Host "##vso[task.setvariable variable=SecretsTotal]$count"
+                    Write-Host "##vso[task.setvariable variable=SecretsReasons]$reasonsText"
+                } else {
+                    Write-Host "ℹ️ No hay alertas Secret Scanning"
+                    Write-Host "##vso[task.setvariable variable=SecretsExceeded]false"
+                    Write-Host "##vso[task.setvariable variable=SecretsTotal]0"
+                    Write-Host "##vso[task.setvariable variable=SecretsReasons]"
+                }
+                
+            } catch {
+                $errorMessage = $_.Exception.Message
+                if (($errorMessage -like "*403*") -or ($errorMessage -like "*404*")) {
+                    Write-Host "⚠️ Secret Scanning no disponible ($errorMessage) - Continuando..."
+                    Write-Host "##vso[task.setvariable variable=SecretsExceeded]false"
+                    Write-Host "##vso[task.setvariable variable=SecretsTotal]0"
+                    Write-Host "##vso[task.setvariable variable=SecretsReasons]"
+                } else {
+                    Write-Host "❌ Error consultando alertas Secret Scanning: $errorMessage"
+                    exit 1
+                }
+            }
+
+      - task: PowerShell@2
+        displayName: 'Evaluación final'
+        inputs:
+          targetType: 'inline'
+          script: |
+            Write-Host ""
+            Write-Host "======================== RESUMEN FINAL ========================"
+            Write-Host "🎯 Rama analizada: $(DetectedBranch)"
+            Write-Host ""
+            
+            $codeqlExceeded = [System.Convert]::ToBoolean("$(CodeQLExceeded)")
+            $dependabotExceeded = [System.Convert]::ToBoolean("$(DependabotExceeded)")
+            $secretsExceeded = [System.Convert]::ToBoolean("$(SecretsExceeded)")
+            
+            $codeqlTotal = "$(CodeQLTotal)"
+            $codeqlCritical = "$(CodeQLCritical)"
+            $codeqlHigh = "$(CodeQLHigh)"
+            $codeqlMedium = "$(CodeQLMedium)"
+            $codeqlLow = "$(CodeQLLow)"
+            
+            $dependabotTotal = "$(DependabotTotal)"
+            $dependabotCritical = "$(DependabotCritical)"
+            $dependabotHigh = "$(DependabotHigh)"
+            $dependabotMedium = "$(DependabotMedium)"
+            $dependabotLow = "$(DependabotLow)"
+            
+            $secretsTotal = "$(SecretsTotal)"
+            
+            Write-Host "🛡️ CODEQL:"
+            if ([int]$codeqlTotal -eq 0) {
+                Write-Host "   ✅ No hay alertas CodeQL"
+            } elseif (-not $codeqlExceeded) {
+                Write-Host "   ✅ Alertas dentro de umbrales: $codeqlTotal"
+            } else {
+                Write-Host "   ❌ Alertas exceden umbrales: $codeqlTotal"
+                Write-Host "   ⚠️ Razones: $(CodeQLReasons)"
+            }
+            
+            Write-Host ""
+            Write-Host "📦 DEPENDABOT:"
+            if ([int]$dependabotTotal -eq 0) {
+                Write-Host "   ✅ No hay alertas Dependabot"
+            } elseif (-not $dependabotExceeded) {
+                Write-Host "   ✅ Alertas dentro de umbrales: $dependabotTotal"
+            } else {
+                Write-Host "   ❌ Alertas exceden umbrales: $dependabotTotal"
+                Write-Host "   ⚠️ Razones: $(DependabotReasons)"
+            }
+            
+            Write-Host ""
+            Write-Host "🔐 SECRET SCANNING:"
+            if ([int]$secretsTotal -eq 0) {
+                Write-Host "   ✅ No hay alertas Secret Scanning"
+            } elseif (-not $secretsExceeded) {
+                Write-Host "   ✅ Alertas dentro de umbrales: $secretsTotal"
+            } else {
+                Write-Host "   ❌ Alertas exceden umbrales: $secretsTotal"
+                Write-Host "   ⚠️ Razones: $(SecretsReasons)"
+            }
+            
+            $requiresApproval = $codeqlExceeded -or $dependabotExceeded -or $secretsExceeded
+            $requiresApprovalString = if ($requiresApproval) { "true" } else { "false" }
+            
+            Write-Host ""
+            Write-Host "======================== DECISIÓN ========================"
+            if ($requiresApproval) {
+                Write-Host "🔒 PIPELINE BLOQUEADO - Requiere aprobación del equipo de seguridad"
+                $reasons = @()
+                if ($codeqlExceeded) { $reasons += "CodeQL excede umbrales" }
+                if ($dependabotExceeded) { $reasons += "Dependabot excede umbrales" }
+                if ($secretsExceeded) { $reasons += "Secret Scanning excede umbrales" }
+                Write-Host "📋 Motivo: $($reasons -join ', ')"
+                Write-Host ""
+                Write-Host "👥 Para continuar, un miembro del equipo de seguridad debe:"
+                Write-Host "   1. Revisar las alertas en GitHub"
+                Write-Host "   2. Evaluar los riesgos"
+                Write-Host "   3. Aprobar manualmente en el environment 'SEGURIDAD'"
+            } else {
+                Write-Host "🚀 PIPELINE APROBADO - Puede continuar automáticamente"
+                Write-Host "✅ Todas las alertas están dentro de los umbrales permitidos"
+            }
+            Write-Host "========================================================"
+            
+            Write-Host "##vso[task.setvariable variable=RequiresApproval;isOutput=true]$requiresApprovalString"
+            Write-Host "##vso[task.setvariable variable=CodeQLTotal;isOutput=true]$codeqlTotal"
+            Write-Host "##vso[task.setvariable variable=CodeQLCritical;isOutput=true]$codeqlCritical"
+            Write-Host "##vso[task.setvariable variable=CodeQLHigh;isOutput=true]$codeqlHigh"
+            Write-Host "##vso[task.setvariable variable=CodeQLMedium;isOutput=true]$codeqlMedium"
+            Write-Host "##vso[task.setvariable variable=CodeQLLow;isOutput=true]$codeqlLow"
+            Write-Host "##vso[task.setvariable variable=DependabotTotal;isOutput=true]$dependabotTotal"
+            Write-Host "##vso[task.setvariable variable=DependabotCritical;isOutput=true]$dependabotCritical"
+            Write-Host "##vso[task.setvariable variable=DependabotHigh;isOutput=true]$dependabotHigh"
+            Write-Host "##vso[task.setvariable variable=DependabotMedium;isOutput=true]$dependabotMedium"
+            Write-Host "##vso[task.setvariable variable=DependabotLow;isOutput=true]$dependabotLow"
+            Write-Host "##vso[task.setvariable variable=SecretsTotal;isOutput=true]$secretsTotal"
+            
+            Write-Host "🔍 DEBUG: Variable RequiresApproval guardada como: '$requiresApprovalString'"
+            Write-Host "🔍 DEBUG: Valor boolean original: $requiresApproval"
+        name: FinalEvaluation
+
+- stage: SecurityApproval
+  displayName: 'Security Team Approval'
+  dependsOn: CheckGitHubSecurity
+  condition: |
+    and(
+      succeeded('CheckGitHubSecurity'),
+      eq(dependencies.CheckGitHubSecurity.outputs['SecurityValidation.FinalEvaluation.RequiresApproval'], 'true')
+    )
+  jobs:
+  - deployment: waitForValidation
+    displayName: 'Wait for Security Team Approval'
+    environment: 'SEGURIDAD'
+    pool: server
+    timeoutInMinutes: 4320
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: ManualValidation@0
+            displayName: 'Security Team Manual Approval'
+            inputs:
+              instructions: |
+                🔒 **SE REQUIERE APROBACIÓN DE SEGURIDAD**
+                
+                Se detectaron vulnerabilidades que exceden los umbrales permitidos y el pipeline ha sido bloqueado.
+                
+                ---
+                
+                **INSTRUCCIONES PARA EL EQUIPO DE SEGURIDAD:**
+                
+                **1. Ver el Resumen de Vulnerabilidades:**
+                Para ver el detalle de las alertas, revisa el log del paso anterior:
+                - En la vista de esta ejecución del pipeline, haz clic en el stage **"Check GitHub Security Alerts"**.
+                - Dentro, selecciona el job **"Validar alertas de seguridad"**.
+                - El resumen completo está en la consola del paso **"Evaluación final"**.
+                
+                
+                **2. Tomar una Decisión:**
+                - **Revisa** todas las vulnerabilidades y evalúa su impacto.
+                - **Verifica** si existen mitigaciones o si son falsos positivos.
+                - **Documenta** la justificación de tu decisión en el campo de comentarios de esta aprobación.
+                - **Aprueba (Resume)** para continuar el pipeline o **Rechaza (Reject)** para detenerlo.
+              onTimeout: 'reject'

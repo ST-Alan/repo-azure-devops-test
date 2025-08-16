@@ -1,0 +1,10 @@
+steps:
+- task: nexusArtifactUpload@0
+  inputs:
+    serverEndpoint: 'nexus_rimac'
+    repositoryId: 'test-azure-pipelines-releses'
+    groupId: 'com.rimac.$(Build.Repository.Name)'
+    artifactId: 'test-azure-pipelines'
+    artifactVersion: '1.0'
+    packaging: 'zip'
+    fileName: '$(Build.Repository.Name)-1.0.0.zip'

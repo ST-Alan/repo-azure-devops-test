@@ -1,0 +1,47 @@
+parameters:
+  - name: NEXUS_URL
+    type: string
+    default: ''
+  - name: NEXUS_USERNAME
+    type: string
+    default: ''
+  - name: NEXUS_PASSWORD
+    type: string
+    default: ''
+  - name: NEXUS_REPOSITORY
+    type: string
+    default: ''
+  - name: ARTIFACT_VERSION
+    type: string
+    default: ''
+  - name: ARTIFACT_PATH
+    type: string
+    default: ''
+
+steps:
+  - bash: |
+      echo "Build.Repository.Name: $(Build.Repository.Name)"
+      repository_name=$(echo "$(Build.Repository.Name)" | awk -F '/' '{print $NF}')
+      echo "repository_name: $repository_name"
+
+      REPO_DIR="com/rimac/${repository_name}/${{ parameters.ARTIFACT_VERSION }}"
+      echo "REPO_DIR: $REPO_DIR"
+
+      echo "NEXUS_URL: ${{ parameters.NEXUS_URL }}"
+      echo "NEXUS_REPOSITORY: ${{ parameters.NEXUS_REPOSITORY }}"
+      echo "ARTIFACT_VERSION: ${{ parameters.ARTIFACT_VERSION }}"
+      echo "ARTIFACT_PATH: ${{ parameters.ARTIFACT_PATH }}"
+
+      ARTIFACT_MIME_TYPE="$(file -b --mime-type "${{ parameters.ARTIFACT_PATH }}")"
+      ARTIFACT_FILENAME="$(basename "${{ parameters.ARTIFACT_PATH }}")"
+
+      curl -u "${NEXUS_USERNAME}:${NEXUS_PASSWORD}" --location "${{ parameters.NEXUS_URL }}/service/rest/v1/components?repository=${{ parameters.NEXUS_REPOSITORY }}" \
+        --header "Accept: application/json" \
+        --header "Content-Type: multipart/form-data" \
+        --form "raw.directory=$REPO_DIR" \
+        --form "raw.asset1=@${{ parameters.ARTIFACT_PATH }};type=$ARTIFACT_MIME_TYPE" \
+        --form "raw.asset1.filename=$ARTIFACT_FILENAME"
+    env:
+      NEXUS_USERNAME: ${{ parameters.NEXUS_USERNAME }}
+      NEXUS_PASSWORD: ${{ parameters.NEXUS_PASSWORD }}
+    displayName: Upload artifact to Nexus

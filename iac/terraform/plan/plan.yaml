@@ -1,0 +1,16 @@
+parameters:
+  EXECUTE_STEP: true
+  TF_AMBIENTE: ''
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+ 
+steps:
+  - script: |
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        cd ${{ parameters.WORKING_DIR }}
+        set -e 
+              
+        terraform plan -var "stage=${{ parameters.TF_AMBIENTE }}" -out plan.json
+      fi
+    displayName: 'Terrafom Plan'
+
+    #terraform plan -var-file=${{ parameters.TF_AMBIENTE }}.tfvars  -out plan.json

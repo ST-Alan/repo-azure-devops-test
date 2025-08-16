@@ -1,0 +1,95 @@
+parameters:
+  DIRECTORIES_INSTALL: ['.']
+  DIRECTORIES_BUILD: ['.']
+  DIRECTORIES_PACKAGE: ['.']
+  ENVIRONMENT_STAGE: ''
+  ENVIRONMENT_LIBRARY_GROUP: ''
+  ENVIRONMENT_BRANCH: ''
+  JIRA_PROJECT_KEY: ''
+  NODE_VERSION: '18.x'
+  NODE_BLOCK_OLD_VERSION: true
+  NPM_CLEAN_FORCE: false
+  UNIT_TEST_TIMEOUT_MINUTES: 25
+  YELP_FILES_TO_EXCLUDE: 'package-lock.json'
+  SMTP_EMAIL_RECIVERS: ''
+  PACKAGE_VERSION: 'v1'
+
+stages:
+  #- stage: Security_${{ parameters.ENVIRONMENT_STAGE }}
+  #  displayName: 'Security ${{ parameters.ENVIRONMENT_STAGE }}'
+  #  jobs:
+  #    - template: ../secrets/secrets.yaml
+  #      parameters:
+  #        YELP_FILES_TO_EXCLUDE: ${{ parameters.YELP_FILES_TO_EXCLUDE }}
+  #    - job: Checkmarx
+  #      condition: succeeded()
+  #      steps:
+  #        - template: ../tests/sast/checkmarx/checkmarx.yaml
+  
+  - stage: CI_${{ parameters.ENVIRONMENT_STAGE }}
+    dependsOn: Start
+    # dependsOn: Security_${{ parameters.ENVIRONMENT_STAGE }}
+    displayName: 'CI ${{ parameters.ENVIRONMENT_STAGE }}'
+    condition: and(or(eq( variables['Build.Reason'], 'IndividualCI'), eq(variables['System.PullRequest.TargetBranch'], '${{ parameters.ENVIRONMENT_BRANCH }}')), not(and(eq( variables['Build.Reason'], 'IndividualCI'), eq(variables['System.PullRequest.TargetBranch'], '${{ parameters.ENVIRONMENT_BRANCH }}'))))
+    variables:
+      - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+        - group: ${{ parameters.ENVIRONMENT_LIBRARY_GROUP }}
+    jobs:
+      - job: Continuous_Integration
+        steps:
+          - script: echo $(STAGE)
+          - template: ../../runtime-compile/nodejs/install-nodejs.yaml
+            parameters:
+              NODE_VERSION: ${{ parameters.NODE_VERSION }}
+              BLOCK_OLD_VERSIONS: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+
+          - template: ../../runtime-compile/nodejs/cache-node.yaml
+            parameters:
+              NPM_CONFIG_CACHE: $(NPM_CONFIG_CACHE_PATH)
+              NPM_CLEAN_FORCE: ${{ parameters.NPM_CLEAN_FORCE }}
+          
+          - template: ../../runtime-compile/nodejs/npm-install.yaml
+            parameters:
+              DIRECTORIES_INSTALL: ${{ parameters.DIRECTORIES_INSTALL }}
+
+          # Tests
+          - template: ../../tests/npm/unit-test.yaml
+            parameters:
+              TIMEOUT_IN_MINUTES: ${{ parameters.UNIT_TEST_TIMEOUT_MINUTES }}
+
+          - template: ../../tests/sast/sonarqube/sonarqube.yaml
+          
+          # Build
+          - template: ../../runtime-compile/nodejs/npm-build.yaml
+            parameters:
+              DIRECTORIES_BUILD: ${{ parameters.DIRECTORIES_BUILD }}
+          
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            # Versioning
+            - template: ../../Versioning/Git/calculate-semantic-version.yaml
+              parameters:
+                JIRA_TOKEN: $(JIRA_TOKEN)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                ENVIRONMENT_STAGE: ${{ parameters.ENVIRONMENT_STAGE }}
+                JIRA_API_URL: $(JIRA_API_URL)
+                JIRA_PROJECT_KEY: ${{ parameters.JIRA_PROJECT_KEY }}
+            
+            # Get Jira Issues
+            - template: ../../Versioning/Jira/get-jira-issues.yaml
+              parameters:
+                GITHUB_API_URL: $(GITHUB_API_URL)
+                GITHUB_TOKEN: $(GITHUB_TOKEN)
+                ENVIRONMENT_STAGE: ${{ parameters.ENVIRONMENT_STAGE }}
+                JIRA_PROJECT_KEY: ${{ parameters.JIRA_PROJECT_KEY }}
+            
+            # Serverless package
+            - template: ../../package/serverless/serverless-package.yaml
+              parameters:
+                AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+                AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+                AWS_REGION: ${{ parameters.AWS_REGION }}
+                AWS_ACCOUNT: ${{ parameters.AWS_ACCOUNT }}
+                AWS_ROLE_BY_ACCOUNT: ${{ parameters.AWS_ROLE_BY_ACCOUNT }}
+                DIRECTORIES_DEPLOY: ${{ parameters.DIRECTORIES_PACKAGE }}
+                STAGE: $(STAGE)

@@ -1,0 +1,6 @@
+{
+    "files.associations": {
+        "**/*.yml": "azure-pipelines",
+        "**/*.yaml": "azure-pipelines"
+    }
+}

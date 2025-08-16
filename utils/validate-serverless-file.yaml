@@ -1,0 +1,34 @@
+parameters:
+  ACCEPTED_NODE_VERSIONS_SERVERLESS: ''
+
+steps:
+
+  - script: |
+      ERROR_FLAG=true 
+
+      if [ -f "serverless.yml" ]; then
+        slsfile="serverless.yml"
+      elif [ -f "serverless.yaml" ]; then
+        slsfile="serverless.yaml"
+      else
+        echo "El archivo serverless no existe" >&2
+        exit 1
+      fi
+
+      runtime=$(yq e '.provider.runtime' "$slsfile")
+      echo "runtime $runtime"
+
+      ACCEPTED_NODE_VERSIONS_SERVERLESS=(${{ parameters.ACCEPTED_NODE_VERSIONS_SERVERLESS }})
+
+      for version in "${ACCEPTED_NODE_VERSIONS_SERVERLESS[@]}"; do
+        if [ "$runtime" == "$version" ]; then
+          echo "##[section]Valid version of NodeJS Runtime $runtime"
+          ERROR_FLAG=false
+        fi
+      done
+
+      if [ "$ERROR_FLAG" == "true" ]; then
+        echo "##[error]Invalid version of NodeJS Runtime"
+        #exit 1
+      fi
+    displayName: Serverless YAML validation

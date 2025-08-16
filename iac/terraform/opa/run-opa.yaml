@@ -1,0 +1,27 @@
+parameters:
+  EXECUTE_STEP: true
+  TF_AMBIENTE: ''
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+
+steps:
+  - bash: |
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        cd ${{ parameters.WORKING_DIR }}  
+
+        curl -L -o opa https://openpolicyagent.org/downloads/v0.65.0/opa_linux_amd64_static
+        chmod 755 ./opa
+        export PATH=$(System.DefaultWorkingDirectory)
+        echo 'export PATH=$PATH:/opt/opa' >> ~/.bashrc
+        source ~/.bashrc
+
+        ./opa eval "1*2+3"
+
+        ./opa version -c
+
+        ./opa build -b ./tf-policies-iac-1.0.0/opa
+        
+        ./opa exec --format=pretty --bundle ./bundle.tar.gz ./plan.json
+      fi
+    displayName: 'Run OPA'
+
+    #--input plan.json data.terraform.deny

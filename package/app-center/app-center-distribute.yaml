@@ -1,0 +1,22 @@
+parameters:
+  APP_SLUG: ''
+  APP_FILE: ''
+  SYMBOLS_OPTION: ''
+  VERSION: ''
+  DESTINATION_TYPE: ''
+  DISTRIBUTION_GROUP_ID: ''
+
+steps:
+  - task: AppCenterDistribute@3
+    inputs:
+      serverEndpoint: 'AppCenter'
+      appSlug: ${{ parameters.APP_SLUG }}
+      appFile: ${{ parameters.APP_FILE }}
+      #buildVersion: '.zip'
+      symbolsOption: ${{ parameters.SYMBOLS_OPTION }}
+      releaseNotesOption: 'input'
+      releaseNotesInput: 'Generate version ${{ parameters.VERSION }} by Azure DevOps'
+      destinationType: ${{ parameters.DESTINATION_TYPE }}
+      distributionGroupId: ${{ parameters.DISTRIBUTION_GROUP_ID }}
+      isSilent: false
+    displayName: 'Upload to App Center'

@@ -1,0 +1,46 @@
+parameters:
+  WORKING_DIRECTORY: ''
+  JDK_VERSION: ''
+  GRADLE_OPTIONS: ''
+  TASKS: 'build'
+
+steps:
+  - task: Gradle@3
+    inputs:
+      gradleWrapperFile: 'gradlew'
+      workingDirectory: ${{ parameters.WORKING_DIRECTORY }}
+      options: '--debug'
+      tasks: ${{ parameters.TASKS }}
+      publishJUnitResults: false
+      javaHomeOption: 'JDKVersion'
+      jdkVersionOption: ${{ parameters.JDK_VERSION }}
+      gradleOptions: ${{ parameters.GRADLE_OPTIONS }}
+      sonarQubeRunAnalysis: false
+      spotBugsAnalysis: false
+    displayName: "Build on: ${{ parameters.WORKING_DIRECTORY }}"
+    
+  - script: |
+      #cd ${{ parameters.WORKING_DIRECTORY }}/build/outputs/aar
+      #ls ##foundation-debug.aar
+
+      echo '----------lista de ${{ parameters.WORKING_DIRECTORY }}'
+      cd ${{ parameters.WORKING_DIRECTORY }}
+      ls
+      echo '----------cat pom.xml'
+      cat pom.xml | more
+      echo '----------lista de build'
+      cd build
+      ls
+      echo '----------lista de outputs'
+      cd outputs
+      ls
+      echo '----------lista de apk'
+      cd apk
+      ls
+      echo '----------lista de gms'
+      cd gms
+      ls
+      echo '----------lista de qa'
+      cd qa
+      ls
+    displayName: "List file: ${{ parameters.WORKING_DIRECTORY }}"

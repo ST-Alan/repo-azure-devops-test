@@ -1,0 +1,33 @@
+parameters:
+  SMTP_EMAIL_RECIVERS: ''
+  SMTP_SERVER_URL: ''
+  SMTP_EMAIL_SENDER: ''
+  SMTP_PASSWORD: ''
+  SMTP_SUBJECT: ''
+  SMTP_BODY: ''
+  SMTP_ADD_ATTACHMENT: false
+
+steps:
+  - ${{ if eq(parameters.SMTP_ADD_ATTACHMENT, true) }}:
+    - script: |
+        curl "https://dev.azure.com/RimacSeguros/$(System.TeamProjectId)/_apis/build/builds/$(Build.BuildId)/logs?$format=zip" -H "Authorization: Bearer $(System.AccessToken)" -o $(Build.ArtifactStagingDirectory)/$(Build.BuildId).zip
+      displayName: 'Downloading Logs'
+      enabled: true
+  
+  - task: SendEmail@1
+    displayName: 'Email with Attachment'
+    inputs:
+      To: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+      From: ${{ parameters.SMTP_EMAIL_SENDER }}
+      Subject: ${{ parameters.SMTP_SUBJECT }}
+      Body: ${{ parameters.SMTP_BODY }}
+      BodyAsHtml: false
+      AddAttachment: ${{ parameters.SMTP_ADD_ATTACHMENT }}
+      Attachment: '$(Build.ArtifactStagingDirectory)/$(Build.BuildId).zip'
+      SmtpServer: ${{ parameters.SMTP_SERVER_URL }}
+      SmtpUsername: ${{ parameters.SMTP_EMAIL_SENDER }}
+      SmtpPassword: ${{ parameters.SMTP_PASSWORD }}
+      UseSSL: true
+
+#  - script: |
+#      echo "##[warning]Envío de correo deshabilitado temporalmente por intermitencia del servicio."

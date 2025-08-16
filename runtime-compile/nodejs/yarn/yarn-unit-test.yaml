@@ -1,0 +1,8 @@
+parameters:
+  TIMEOUT_IN_MINUTES: 15
+
+steps:
+  - script: |
+      yarn run test
+    displayName: 'YARN Unit Test'
+    timeoutInMinutes: ${{ parameters.TIMEOUT_IN_MINUTES }}

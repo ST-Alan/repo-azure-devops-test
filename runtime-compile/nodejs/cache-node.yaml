@@ -1,0 +1,16 @@
+parameters:
+  NPM_CONFIG_CACHE: ''
+  NPM_CLEAN_FORCE: false
+
+steps:
+  - script: npm cache clean --force
+    condition: eq(${{ parameters.NPM_CLEAN_FORCE }}, true)
+    displayName: "Npm clean cache"
+
+  - task: Cache@2
+    inputs:
+      key: 'npm | "$(Agent.OS)" | package.json'
+      restoreKeys: |
+        npm | "$(Agent.OS)"
+      path: ${{ parameters.NPM_CONFIG_CACHE }}
+    displayName: 'Caching NPM'

@@ -1,0 +1,8 @@
+parameters:
+  TIMEOUT_IN_MINUTES: 15
+
+steps:
+  - script: |
+      yarn run lint
+    displayName: 'Lint Check'
+    timeoutInMinutes: ${{ parameters.TIMEOUT_IN_MINUTES }}

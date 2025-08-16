@@ -1,0 +1,27 @@
+parameters:
+  EXECUTE_STEP: true
+  TF_PROVIDER: ["aws"]
+
+steps:
+    # Execute a install for each directory path
+  - script: |
+        if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+          if [[ -f ".tflint.hcl" ]]; then 
+            rm .tflint.hcl
+          fi
+          
+          echo ".tflint.hcl file does not exists, creating a new one"
+          touch .tflint.hcl
+
+          echo 'plugin "aws" {' >> .tflint.hcl
+          echo "  enabled = true" >> .tflint.hcl
+          echo '  version  = "0.31.0" ' >> .tflint.hcl
+          echo '  source  = "github.com/terraform-linters/tflint-ruleset-aws" ' >> .tflint.hcl
+          echo "}" >> .tflint.hcl
+
+          cat .tflint.hcl
+        
+          tflint --init
+        fi
+    displayName: "Installing TFLint dependencies"
+    #echo "  version = "0.31.0"" >> .tflint.hcl

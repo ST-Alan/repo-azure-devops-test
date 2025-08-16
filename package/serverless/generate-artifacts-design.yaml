@@ -1,0 +1,17 @@
+parameters:
+  DIRECTORIES_DEPLOY: []
+
+steps:
+  - script: |
+      ls -la $(Build.ArtifactStagingDirectory)/nexus-artifact
+      echo "========================================================="
+    displayName: 'List artifacts'
+  
+  - task: ArchiveFiles@2
+    inputs:
+      rootFolderOrFile: '$(Build.ArtifactStagingDirectory)/nexus-artifact/'
+      includeRootFolder: false
+      archiveType: 'zip'
+      archiveFile: '$(Build.ArtifactStagingDirectory)/nexus-artifact.zip'
+      replaceExistingArchive: true
+      verbose: true

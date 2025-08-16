@@ -1,0 +1,56 @@
+parameters:
+  DIRECTORIES_INSTALL: ["."]
+
+steps:
+  # - task: DownloadSecureFile@1
+  #   name: npmrc
+  #   displayName: 'Download .npmrc file'
+  #   inputs:
+  #     secureFile: '.npmrc'
+
+  # - task: npmAuthenticate@0
+  #   inputs:
+  #     workingFile: $(Agent.TempDirectory)/.npmrc
+  #     customEndpoint: 'nexus_npm'
+
+  # Pendiente configurar credenciales nexus
+  # - script: |
+  #     npm login -u $(NEXUS_USERNAME) -p $(NPM_AUTH) --scope=@rimac --registry=https://nexus.rimacdevsecops.com.pe/repository/npm-group/
+  #   displayName: "Login to Nexus Repository"
+      
+  # Execute a install for each directory path
+  - ${{ each p in parameters.DIRECTORIES_INSTALL }}:
+      - script: |
+          cd ${{ p }}
+
+          filesdelete=(".npmrc" "package-lock.json" "yarn.lock")
+          for i in "${filesdelete[@]}"
+          do
+            echo "------------------------------------------------------------------------------"
+            echo "Archivo: $i"
+            if [[ -f $i ]]; then
+              echo "Lista de archivos antes de eliminar $i:"
+              ls -alt
+              rm -f $i
+              echo "Lista de archivos despues de eliminar $i:"
+              ls -alt
+            else
+              echo "No se encontró el archivo: $i"
+            fi
+          done
+          
+          echo ".npmrc file does not exists, creating a new one"
+          touch .npmrc
+
+          echo "copiando"
+
+          echo "@rimac-seguros:registry=https://$(NPM_REGISTRY_URL)" >> .npmrc
+          echo "//$(NPM_REGISTRY_URL):_auth=$(NPM_AUTH)=" >> .npmrc
+          echo "email=devsecops@rimac.com" >> .npmrc
+
+          echo "Inicio CAT"
+          cat .npmrc
+          echo "FIN CAT"
+
+          yarn install --non-interactive
+        displayName: "Installing Yarn dependencies on: ${{ p }}"

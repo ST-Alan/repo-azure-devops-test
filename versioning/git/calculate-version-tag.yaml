@@ -1,0 +1,132 @@
+parameters:
+  GITHUB_API_URL: ''
+  GITHUB_TOKEN: ''
+  JIRA_API_URL': ''
+  JIRA_PROJECT_KEY: ''
+  JIRA_TOKEN: ''
+
+jobs:
+  - job: CalculateVersionTag
+    condition: succeeded()
+    displayName: 'Generating version tag'
+    steps:
+      - script: |
+          # VARIABLES DE FLAGS DE DETECCION DE VERSIONAMIENTO SEMANTICO
+          patch_flag=false
+          minor_flag=false
+          major_flag=false
+          no_previous_version_flag=false
+
+          # VARIABLES DE VERSIONAMIENTO SEMANTICO POR DEFECTO
+          current_major_version=1
+          current_minor_version=0
+          current_patch_version=0
+          
+          # OBTENCION DEL VERSIONAMIENTO ACTUAL DESDE JIRA
+          full_repository_name=$(Build.Repository.Name)
+          repository_name=$(echo $full_repository_name | cut -d'/' -f2)
+          latest_release=$(curl --location "${{ parameters.JIRA_API_URL }}/project/${{ parameters.JIRA_PROJECT_KEY }}/version?startAt=0&maxResults=1&orderBy=-sequence&status=released&query=$repository_name" --header 'Accept: application/json' --header 'Authorization: Basic ${{ parameters.JIRA_TOKEN }}' | jq -r '.values[].name')
+          echo "Latest release: $latest_release"
+
+          if [[ $latest_release =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            current_major_version="${BASH_REMATCH[1]}"
+            current_minor_version="${BASH_REMATCH[2]}"
+            current_patch_version="${BASH_REMATCH[3]}"
+            no_previous_version_flag=false
+            echo "Detected previous version: $current_major_version.$current_minor_version.$current_patch_version"
+          else
+            echo "There is no semantic versioning found in the current deployed version"
+            no_previous_version_flag=true
+          fi
+          
+
+          # CALCULO DE VERSION A PARTIR DEL TITULO DEL PULL REQUEST
+          if [[ $no_previous_version_flag == false ]]; then
+            pr_title=$(curl --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq '.title' | tr '[:upper:]' '[:lower:]')
+            echo "Pull Request Title: $pr_title"
+
+            if [[ $pr_title =~ \#patch ]]; then
+              patch_flag=true
+              echo "Patch version detectd on PR title"
+            elif [[ $pr_title =~ \#minor ]]; then
+              minor_flag=true
+              echo "Minor version detectd on PR title"
+            elif [[ $pr_title =~ \#major ]]; then
+              major_flag=true
+              echo "Major version detectd on PR title"
+            else
+              minor_flag=true
+              echo "No version detected on PR title, assuming Minor version"
+            fi
+
+            echo "Pull Request Title analysis result: Major: $major_flag, Minor: $minor_flag, Patch: $patch_flag"
+          else
+            echo "No previous version detected. Skipping Pull Request Title analysis"
+          fi
+
+
+          # CALCULO DE VERSION A PARTIR DE LOS MENSAJES DE LOS COMMITS
+          if [[ $major_flag = false && $no_previous_version_flag = false ]]; then
+            messages=$(curl --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/commits' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq '.[].commit.message' | jq -s '.')
+          
+            IFS=$'\n' read -rd '' -a commit_messages <<< $messages
+            length=${#commit_messages[@]}
+            last_index=$((length - 1))
+            unset commit_messages[0]
+            unset commit_messages[$last_index]
+
+            # Loop over list of commits
+            for message in "${commit_messages[@]}"; do
+              if [[ $message =~ \#patch ]]; then
+                patch_flag=true
+                echo "Patch version detected on commit message"
+              elif [[ $message =~ \#minor ]]; then
+                minor_flag=true
+                patch_flag=false
+                echo "Minor version detected on commit message"
+              elif [[ $message =~ \#major ]]; then
+                major_flag=true
+                minor_flag=false
+                patch_flag=false
+                echo "Major version detected on commit message"
+                break
+              else
+                echo "No version detected on commit message"
+              fi
+            done
+
+            if [[ $patch_flag = false && $minor_flag = false && $major_flag = false ]]; then
+              minor_flag=true
+              echo "No version detected in commit messages, assuming Minor version"
+            fi
+
+            echo "Commit analysis result: Major: $major_flag, Minor: $minor_flag, Patch: $patch_flag"
+          else
+            if [[ $no_previous_version_flag = true ]]; then
+              echo "No previous version detected. Skipping Commit analysis"
+            elif [[ $major_flag = true ]]; then
+              echo "Major version detected on Pull Request title. Skipping Commit analysis"
+            fi
+          fi
+
+
+          # CALCULO DE VERSION A PARTIR DE LOS FLAGS DE DETECCION DE VERSIONAMIENTO SEMANTICO
+          echo "Current version: $current_major_version.$current_minor_version.$current_patch_version"
+
+          if $major_flag; then
+            ((current_major_version += 1))
+            echo "Detected Major version"
+          elif $minor_flag; then
+            ((current_minor_version += 1))
+            echo "Detected Minor version"
+          elif $patch_flag; then
+            ((current_patch_version += 1))
+            echo "Detected Patch version"
+          else
+            echo "No version detected. Default version will be used $current_major_version.$current_minor_version.$current_patch_version"
+          fi
+
+          echo "Calculated version $current_major_version.$current_minor_version.$current_patch_version"
+          echo "##vso[task.setvariable variable=CALCULATED_VERSION;isOutput=true]$current_major_version.$current_minor_version.$current_patch_version"
+        name: Calculate
+        displayName: 'Calculate new version'

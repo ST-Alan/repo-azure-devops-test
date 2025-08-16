@@ -1,0 +1,56 @@
+parameters:
+  EXECUTE_STEP: true
+  NEXUS_IAC_USERNAME: ""
+  NEXUS_IAC_PASSWORD: ""
+  NEXUS_URL: ""  
+  NEXUS_DIRECTORY: ''
+  NEXUS_FILENAME: ''
+  GITHUB_TOKEN: ""
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+
+steps:
+  - bash: |
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        echo ${{ parameters.NEXUS_IAC_USERNAME }}
+        echo ${{ parameters.NEXUS_IAC_PASSWORD }}
+        mkdir ${{ parameters.WORKING_DIR }}/policies
+        curl -u ${{ parameters.NEXUS_IAC_USERNAME }}:${{ parameters.NEXUS_IAC_PASSWORD }} -O --output-dir ${{ parameters.WORKING_DIR }}/policies https://nexus.rimac.com.pe/repository/raw-opa-policies/com/rimac/raw-opa-policies/1.00/tf-policies-iac-1.0.0.zip
+        unzip ${{ parameters.WORKING_DIR }}/policies/tf-policies-iac-1.0.0.zip -d ${{ parameters.WORKING_DIR }}  
+        echo "Listado de ."
+        ls
+        cd ${{ parameters.WORKING_DIR }}/tf-policies-iac-1.0.0/opa
+        echo "Listado dentro de tf-policies/opa"
+        ls -l
+      fi
+    displayName: 'Download OPA Policies'
+
+
+#pip install py7zr
+
+    #git config remote.origin.url 'https://$(GITHUB_TOKEN)@github.com/svcdevsecopsrimac/Rimac-Seguros/tf-policies-iac.git'
+
+    #git clone https://github.com/Rimac-Seguros/tf-policies-iac.git
+
+    #curl -L -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $(GITHUB_TOKEN)" -H "X-GitHub-Api-Version: 2022-11-28" -o ./opa-policies/policies.zip https://api.github.com/repos/Rimac-Seguros/tf-policies-iac/releases/158022695/assets
+     
+
+     #curl -u ${{ parameters.NEXUS_USERNAME }}:${{ parameters.NEXUS_PASSWORD }} -4 -O --output-dir ./policies https://nexus.rimac.com.pe/repository/raw-opa-policies/com/rimac/raw-opa-policies/1.00/tf-policies-iac-1.0.0.zip
+      
+
+     #curl -u ${{ parameters.NEXUS_USERNAME }}:${{ parameters.NEXUS_PASSWORD }} -o policies.zip --location \
+      #  '${{ parameters.NEXUS_URL }}/service/rest/v1/search/assets/download?repository=raw-opa-policies&group=/com/rimac/raw-opa-policies/1.00&name=tf-policies-iac-1.0.0.zip'
+
+
+      #${{ parameters.NEXUS_URL }}/repository/raw-opa-policies/com/rimac/raw-opa-policies/1.00/tf-policies-iac-1.0.0.zip
+        #-o $(System.DefaultWorkingDirectory)/tf-policies-iac-1.0.0.zip \
+
+        #wget --user=mespinor --password=330266Seis% -P $(System.DefaultWorkingDirectory) https://nexus.rimac.com.pe/repository/raw-opa-policies/com/rimac/raw-opa-policies/1.00/tf-policies-iac-1.0.0.zip
+
+      #curl -u ${{ parameters.GITHUB_TOKEN }} -JLO "https://github.com/Rimac-Seguros/tf-policies-iac/archive/refs/tags/1.0.0.zip"
+
+      #curl -X 'GET' \
+      #'https://nexus.rimac.com.pe/service/rest/v1/search/assets/download?sort=repository&direction=asc&repository=raw-opa-policies&group=%2Fcom%2Frimac%2Fraw-opa-policies%2F1.00&name=tf-policies-iac-1.0.0.zip' \
+      #-H 'accept: application/zip' \
+      #-H 'NX-ANTI-CSRF-TOKEN: 0.08306912018265078' \
+      #-H 'X-Nexus-UI: true' \
+      #-u ${{ parameters.NEXUS_USERNAME }}:${{ parameters.NEXUS_PASSWORD }}

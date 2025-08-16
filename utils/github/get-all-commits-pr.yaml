@@ -1,0 +1,39 @@
+parameters:
+  GITHUB_API_URL: ''
+  GITHUB_TOKEN: ''
+
+steps:
+  - script: |
+
+      messages=$(curl --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/commits?per_page=100' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq '.[].commit.message' | jq -s '.')
+    
+      PAGE=1
+      PER_PAGE=100
+      touch all-commits-messages.txt
+      while :
+      do
+          RESPONSE=$(curl -s -H "Accept: application/vnd.github.v3+json" \
+                          -H "Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}" \
+                          "${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/commits?per_page=$PER_PAGE&page=$PAGE")
+          LENGTHCOMMITS=$(echo $RESPONSE | jq '. | length')
+          echo "LENGTHCOMMITS: $LENGTHCOMMITS"
+
+          if [ $LENGTHCOMMITS -eq 0 ]; then
+              break
+          fi
+
+          MESSAGECOMMITS=$(echo $RESPONSE | jq -r '.[].commit.message')
+          echo "messagecommits: $MESSAGECOMMITS"
+          echo "$MESSAGECOMMITS" >> all-commits-messages.txt
+          PAGE=$((PAGE + 1))
+          echo "end iteracion"
+      done
+      echo "fin bucle DO"
+      cat all-commits-messages.txt
+
+    displayName: Get all mesages commits PR
+  
+  - task: PublishBuildArtifacts@1
+    inputs:
+      pathToPublish: 'all-commits-messages.txt'
+      artifactName: 'AllCommitsMessages'

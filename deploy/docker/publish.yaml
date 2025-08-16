@@ -1,0 +1,107 @@
+parameters:
+  EXECUTE_STEP: true
+  DOCKER_IMAGE_NAME: ''
+  AWS_ACCESS_KEY_ID: ''
+  AWS_SECRET_ACCESS_KEY: ''
+  AWS_ECR_REPOSITORY: ''
+  AWS_REGION: ''
+  WORKING_DIR: '$(System.DefaultWorkingDirectory)'
+
+steps:
+  - script: |
+      docker images
+
+      # Assume the AWS role and capture credentials
+      read AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN <<< $(aws sts assume-role --duration-seconds 3600 \
+          --role-arn arn:aws:iam::$(AWS_ACCOUNT_NUMBER):role/$(AWS_ROLE) \
+          --role-session-name ecr-login-session \
+          --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" \
+          --output text)
+
+      # Export the credentials as environment variables
+      export AWS_ACCESS_KEY_ID
+      export AWS_SECRET_ACCESS_KEY
+      export AWS_SESSION_TOKEN
+
+      # Validate AWS credentials
+      if ! aws sts get-caller-identity; then
+        echo "Invalid AWS credentials. Exiting..."
+        exit 1
+      fi
+
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        cd ${{ parameters.WORKING_DIR }}
+        image_name_tag=""
+        if [[ "${{ parameters.DOCKER_IMAGE_NAME }}" == *":"* ]]; then
+          image_name_tag="${{ parameters.DOCKER_IMAGE_NAME }}"
+          echo "##vso[task.setvariable variable=EXISTE_TAG]true"   
+        else
+          tag_version_generate=$(TZ="Etc/GMT+5" date +'%Y%m%d.%H%M%S')
+          echo "version: $tag_version_generate"
+
+          image_name_tag="${{ parameters.DOCKER_IMAGE_NAME }}:${tag_version_generate}"
+          echo "image:tag: $image_name_tag"
+          echo "##vso[task.setvariable variable=EXISTE_TAG]false"       #userlo en CF deploy
+        fi
+
+        NAME_ECR="$(AWS_ACCOUNT_NUMBER).dkr.ecr.${{ parameters.AWS_REGION }}.amazonaws.com/$image_name_tag"
+        NAME_ECR_LATEST="$(AWS_ACCOUNT_NUMBER).dkr.ecr.${{ parameters.AWS_REGION }}.amazonaws.com/${{ parameters.DOCKER_IMAGE_NAME }}:latest"
+        echo ${{ parameters.AWS_ECR_REPOSITORY }}/${image_name_tag}
+        echo "##vso[task.setvariable variable=NAME_ECR]$NAME_ECR"
+
+        dockerLogin=$(aws ecr get-login-password --region ${{ parameters.AWS_REGION }})
+        echo $dockerLogin | docker login --username AWS --password-stdin $(AWS_ACCOUNT_NUMBER).dkr.ecr.${{ parameters.AWS_REGION }}.amazonaws.com
+
+        # Tag y push con tag de fecha/hora
+        docker tag ${{ parameters.DOCKER_IMAGE_NAME }}:latest $NAME_ECR
+        docker push $NAME_ECR
+
+        # Tag y push como latest
+        docker tag ${{ parameters.DOCKER_IMAGE_NAME }}:latest $NAME_ECR_LATEST
+        docker push $NAME_ECR_LATEST
+      fi
+
+    displayName: "Docker tag and publish"
+    env:
+      AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+  # steps:
+  #   - script: |
+  #       if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+  #         cd ${{ parameters.WORKING_DIR }}
+  #         image_name_tag=""
+  #         if [[ "${{ parameters.DOCKER_IMAGE_NAME }}" == *":"* ]]; then
+  #           image_name_tag="${{ parameters.DOCKER_IMAGE_NAME }}"
+  #           echo "##vso[task.setvariable variable=EXISTE_TAG]true"       #userlo en CF deploy
+  #         else
+  #           tag_version_generate=$(date +'%Y%m%d.%H%M%S')
+  #           echo "version: $tag_version_generate"
+
+  #           image_name_tag="${{ parameters.DOCKER_IMAGE_NAME }}:${tag_version_generate}"
+  #           echo "image:tag: $image_name_tag"
+  #           echo "##vso[task.setvariable variable=EXISTE_TAG]false"       #userlo en CF deploy
+  #         fi
+
+  #         NAME_ECR="${{ parameters.AWS_ECR_REPOSITORY }}/${image_name_tag}"
+  #         echo "##vso[task.setvariable variable=NAME_ECR]$NAME_ECR"     #userlo en CF deploy
+
+  #         dockerLogin=$(aws ecr get-login-password --region ${{ parameters.AWS_REGION }})
+  #         echo $dockerLogin | docker login --username AWS --password-stdin ${{ parameters.AWS_ECR_REPOSITORY }}
+
+  #         docker tag $IMAGE_NAME $NAME_ECR
+  #         docker push $NAME_ECR
+  #         docker rmi $NAME_ECR
+  #       fi
+
+  #     displayName: "Generar versión de imagen"
+  #     name: DockerPublish
+  #     env:
+  #       AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+  #       AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+
+
+
+  # # Debugging: Print credentials (ensure sensitive data is not exposed in production)
+  # echo "AWS_ACCESS_KEY_ID: $AWS_ACCESS_KEY_ID"
+  # echo "AWS_SECRET_ACCESS_KEY: $AWS_SECRET_ACCESS_KEY"
+  # echo "AWS_SESSION_TOKEN: $AWS_SESSION_TOKEN"

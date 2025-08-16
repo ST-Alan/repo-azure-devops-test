@@ -1,0 +1,363 @@
+parameters:
+  - name: SMTP_EMAIL_RECIVERS
+    type: string
+    default: ''
+  - name: YELP_FILES_TO_EXCLUDE
+    type: string
+    default: ''
+  - name: SONAR_TOX_ENV
+    type: string
+    default: ''
+  - name: PYTHON_COMMITIZEN
+    type: string
+    default: '3.x'
+  - name: PDM_VERSION
+    type: string
+    default: ''
+  - name: PYTHON_JOBS
+    type: object
+    default: {}
+  - name: DEPLOYMENTS
+    type: object
+    default: []
+  - name: MERGE_TYPE
+    type: string
+    default: ''
+  - name: PYTHON_CODEQL
+    type: string
+    default: '3.x'
+  - name: ENVIRONMENT_PREFIX
+    type: string
+    default: ''
+
+stages:
+  - stage: Initial_Notification_CI
+    jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: none
+          - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:Initial'
+                SMTP_BODY: |
+                  Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                  Pipeline status:$(Agent.JobStatus)
+                  Repo name:$(Build.Repository.Name)
+                  Origin branch:$(Build.SourceBranchName)
+                  Build number:$(Build.BuildNumber)
+                  SMTP_ADD_ATTACHMENT: false
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:Initial'
+                SMTP_BODY: |
+                  Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                  Pipeline status:$(Agent.JobStatus)
+                  Repo name:$(Build.Repository.Name)
+                  Origin branch:$(System.PullRequest.SourceBranch)
+                  Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: false
+
+  # Stage 1: Ejecutar CodeQL primero
+  - stage: CI_CodeQL_Analysis
+    displayName: 'CodeQL Security Analysis'
+    dependsOn: Initial_Notification_CI
+    jobs:
+      - template: ../deploy/ghas/template-python.yml
+        parameters:
+          pythonVersion: ${{ parameters.PYTHON_CODEQL }}
+          installDependencies: false
+
+
+  # Stage 2: GHAS Validation - SE EJECUTA EN PARALELO A CODEQL
+  - template: ../tests/ghas/ghas-validation-template.yml
+    parameters:
+      secretScanningThreshold: $(GHAS_SECRET_SCANNING_THRESHOLD)
+
+  # Stage 3: CI - SOLO SE EJECUTA DESPUÉS DE SECURITY APPROVAL
+  - stage: CI
+    displayName: 'Continuous Integration'
+    dependsOn: 
+      - Initial_Notification_CI
+      - CI_CodeQL_Analysis
+      - CheckGitHubSecurity  
+      - SecurityApproval    
+    condition: |
+      and(
+        succeeded('Initial_Notification_CI'),
+        succeededOrFailed('CI_CodeQL_Analysis'),
+        succeededOrFailed('CheckGitHubSecurity'),
+        or(
+          succeeded('SecurityApproval'),
+          and(
+            succeeded('CheckGitHubSecurity'),
+            eq(dependencies.CheckGitHubSecurity.outputs['SecurityValidation.FinalEvaluation.RequiresApproval'], 'false')
+          )
+        )
+      )
+    jobs:
+      - job: Continuous_Integration
+        pool:
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: self
+            fetchDepth: 0
+          - template: ../utils/github/get-all-commits-pr.yaml
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+          - template: '../utils/jira/validate-hu.yaml'
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+              JIRA_API_URL: $(JIRA_API_URL)
+              JIRA_TOKEN: $(JIRA_TOKEN)
+          - template: '../utils/jira/get-jira-project-key.yaml'
+            parameters:
+              GITHUB_API_URL: $(GITHUB_API_URL)
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+          # Security
+          - template: '../secrets/yelp/detect-secrets.yaml'
+            parameters:
+              FILES_TO_EXCLUDE: ${{ parameters.YELP_FILES_TO_EXCLUDE }}
+      - job: Commitizen_Check
+        pool:
+          demands:
+            - agent-name -equals dso
+        dependsOn: Continuous_Integration
+        displayName: 'Commitizen: PR commits validation'
+        steps:
+          - checkout: self
+            fetchDepth: 0
+            displayName: 'Checkout source code'
+          - template: '../python/prepare-python/prepare-pdm.yaml'
+            parameters:
+              PYTHON_VERSION: ${{ parameters.PYTHON_COMMITIZEN }}
+              PDM_VERSION: ${{ parameters.PDM_VERSION }}
+              PDM_INSTALL_PLUGINS: true
+              PDM_INSTALL_DEPENDENCY_GROUPS: 'scm'
+              PDM_INSTALL_PLUGINS_CUSTOM_SCRIPT: 'pdm run setup:plugins'
+          - template: '../python/commitizen/commitizen-check.yaml'
+      - job: Unit_Tests
+        pool:
+          demands:
+            - agent-name -equals dso
+        dependsOn: Commitizen_Check
+        displayName: 'Run Unit Tests'
+        strategy:
+          matrix: ${{ parameters.PYTHON_JOBS }}
+          maxParallel: 1
+        steps:
+          - checkout: self
+            displayName: Checkout repository
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '$(PYTHON_VERSION)'
+              addToPath: true
+            displayName: 'Setup Python $(PYTHON_VERSION)'
+          - template: '../python/prepare-python/prepare-pdm.yaml'
+            parameters:
+              PDM_VERSION: ${{ parameters.PDM_VERSION }}
+              PDM_INSTALL_PLUGINS: true
+              PDM_INSTALL_DEPENDENCY_GROUPS: 'tox'
+              PDM_INSTALL_PLUGINS_CUSTOM_SCRIPT: 'pdm run setup:plugins'
+          - template: '../python/tox/prepare-tox-lib.yaml'
+            parameters:
+              SONAR_TOX_ENV: ${{ parameters.SONAR_TOX_ENV }}
+      - job: SonarCloud
+        pool:
+          demands:
+            - agent-name -equals dso
+        dependsOn: Unit_Tests
+        displayName: 'Run Scan SonarCloud'
+        steps:
+          - checkout: self
+          - template: ../utils/azure-devops/download-pipeline-artifact.yaml
+            parameters:
+              ARTIFACT_NAME: 'COVERAGE'
+              TARGET_PATH: '$(Build.SourcesDirectory)/'
+          - template: ../tests/sast/sonarcloud/sonarcloud.yaml
+
+#  - stage: CI_Checkmarx
+#    dependsOn: Initial_Notification_CI
+#    jobs:
+#      - job: Continuous_Integration_Checkmarx
+#        steps:
+#          - template: ../tests/sast/checkmarx/checkmarx.yaml
+#            parameters:
+#              ADITIONAL_PARAMETERS: $(CHECKMARX_ADDITIONAL_PARAMS_BACKEND_IMPL)
+
+  - stage: Final_Notification_CI
+    dependsOn:
+      - CI
+    condition: always()
+    jobs:
+      - job: Email
+        pool:
+          name: Azure Pipelines
+          vmImage: 'windows-latest'
+          demands:
+            - agent-name -equals dso
+        steps:
+          - checkout: none
+          - script: echo "Final Notification CI"
+          - ${{ if eq(variables['Build.Reason'], 'IndividualCI') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(Build.SourceBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                SMTP_BODY: |
+                  Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                  Pipeline status:$(Agent.JobStatus)
+                  Repo name:$(Build.Repository.Name)
+                  Origin branch:$(Build.SourceBranchName)
+                  Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: true
+          - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+            - script: echo $(Build.Reason)
+            - template: ../notification/email.yaml
+              parameters:
+                SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                SMTP_PASSWORD: $(SMTP_PASSWORD)
+                SMTP_SUBJECT: 'CI | $(System.TeamProject)/$(Build.DefinitionName) | BRANCH:$(System.PullRequest.SourceBranch) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                SMTP_BODY: |
+                  Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                  Pipeline status:$(Agent.JobStatus)
+                  Repo name:$(Build.Repository.Name)
+                  Origin branch:$(System.PullRequest.SourceBranch)
+                  Build number:$(Build.BuildNumber)
+                SMTP_ADD_ATTACHMENT: true
+
+  # Stage 4: Deploy - SOLO SI ESTÁ HABILITADO EXPLÍCITAMENTE
+  - ${{ each dep in parameters.DEPLOYMENTS }}:
+    - stage: Deploy_${{ dep.environment }}
+      displayName: 'Deploy ${{ dep.environment }}'
+      variables:
+        - group: ${{ dep.library }}
+      dependsOn:
+        - CI
+        - Final_Notification_CI
+        - ${{ if eq(dep.environment, 'TEST') }}:
+          - Deploy_DESA
+          - Notification_CD_DESA
+        - ${{ if eq(dep.environment, 'PROD') }}:
+          - Deploy_TEST
+          - Notification_CD_TEST
+      condition: succeeded('CI')
+      jobs:
+        - deployment: Deploy
+          pool:
+            demands:
+              - agent-name -equals dso
+          displayName: 'Deploying Libraries'
+          environment: '${{parameters.ENVIRONMENT_PREFIX}}${{ dep.environment }}'
+          variables:
+            - name: BRANCH_NAME
+              value: '$(System.PullRequest.SourceBranch)'
+            - name: TARGET_BRANCH_NAME
+              value: '$(System.PullRequest.TargetBranchName)'
+            - name: PR_NUMBER
+              value: '$(System.PullRequest.PullRequestNumber)'
+          strategy:
+            runOnce:
+              deploy:
+                steps:
+                  - download: none
+                  - checkout: self
+                    fetchDepth: 0
+                    persistCredentials: true
+                    displayName: 'Checkout source code'
+                  - template: '../python/prepare-python/prepare-pdm.yaml'
+                    parameters:
+                      PYTHON_VERSION: ${{ parameters.PYTHON_COMMITIZEN }}
+                      PDM_VERSION: ${{ parameters.PDM_VERSION }}
+                      PDM_INSTALL_PLUGINS: true
+                      PDM_INSTALL_DEPENDENCY_GROUPS: 'scm,pdm'
+                      PDM_INSTALL_PLUGINS_CUSTOM_SCRIPT: 'pdm run setup:plugins'
+                  - template: ../python/commitizen/commitizen-bump-monorepo.yaml
+                    parameters:
+                      COMMITIZEN_RELEASE_TYPE: $(COMMITIZEN_RELEASE_TYPE)
+                  - template: ../utils/gcp/wif-temp-login.yaml
+                  - script: |
+                      set -e
+                      for library_name in ${LIBRARY_NAMES[@]}; do
+                        pdm workspace "$library_name" build
+                      done
+                    displayName: Build libraries
+                  - script: |
+                      set -e
+                      for library_name in ${LIBRARY_NAMES[@]}; do
+                        pdm publish --no-build -d "packages/$library_name/dist" --repository "$(GAR_REPOSITORY)"
+                      done
+                    displayName: Publish libraries to GCP
+                  - script: |
+                      set -e
+                      for library_name in ${LIBRARY_NAMES[@]}; do
+                        pdm publish --no-build -d "packages/$library_name/dist" --repository "$(NEXUS_URL)/repository/$(NEXUS_REPOSITORY)/"
+                      done
+                    displayName: Publish libraries to Nexus
+                    env:
+                      PDM_PUBLISH_USERNAME: $(NEXUS_USERNAME)
+                      PDM_PUBLISH_PASSWORD: $(NEXUS_PASSWORD)
+                  - script: |
+                      set -e
+                      git push --follow-tags origin
+                    displayName: Push tags to Github
+                  - ${{ if eq(dep.environment, 'PROD') }}:
+                    - template: ../versioning/git/approve-github-merge-request.yaml
+                      parameters:
+                        GITHUB_TOKEN: $(GITHUB_TOKEN)
+                        GITHUB_API_URL: $(GITHUB_API_URL)
+                        MERGE_TYPE: ${{ parameters.MERGE_TYPE }}
+
+    - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+      - stage: Notification_CD_${{ dep.environment }}
+        dependsOn: Deploy_${{ dep.environment }}
+        condition: succeededOrFailed('Deploy_${{ dep.environment }}')
+        jobs:
+          - job: Email
+            pool:
+              name: Azure Pipelines
+              vmImage: 'windows-latest'
+              demands:
+                - agent-name -equals dso
+            steps:
+              - template: ../notification/email.yaml
+                parameters:
+                  SMTP_EMAIL_RECIVERS: ${{ parameters.SMTP_EMAIL_RECIVERS }}
+                  SMTP_SERVER_URL: $(SMTP_SERVER_URL)
+                  SMTP_EMAIL_SENDER: $(SMTP_EMAIL_SENDER)
+                  SMTP_PASSWORD: $(SMTP_PASSWORD)
+                  SMTP_SUBJECT: 'CD | $(System.TeamProject)/$(Build.DefinitionName) | ENV:$(System.PullRequest.targetBranchName) #$(Build.BuildId) | Status:$(Agent.JobStatus)'
+                  SMTP_BODY: |
+                    Pipeline name:$(System.TeamProject)/$(Build.DefinitionName)
+                    Pipeline status:$(Agent.JobStatus)
+                    Repo name:$(Build.Repository.Name)
+                    Origin branch:$(System.PullRequest.SourceBranch)
+                    Target branch:$(System.PullRequest.targetBranchName)
+                    Build number:$(Build.BuildNumber)
+                    Build URI:$(Build.BuildUri)
+                  SMTP_ADD_ATTACHMENT: true

@@ -1,0 +1,9 @@
+parameters:
+  EXECUTE_STEP: true
+
+steps:
+  - bash: |
+      if [[ "${{ parameters.EXECUTE_STEP }}" = true ]]; then
+        tflint --format=default --call-module-type=all --recursive --force --color --minimum-failure-severity=error >> tflint.txt
+      fi
+    displayName: 'Execute TFLint'

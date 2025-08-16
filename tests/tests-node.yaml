@@ -1,0 +1,30 @@
+parameters:
+  NODE_VERSION: ''
+  NODE_BLOCK_OLD_VERSION: ''
+  NPM_CONFIG_CACHE_PATH: ''
+  UNIT_TEST_TIMEOUT_MINUTES: ''
+
+jobs:
+  - job: Tests
+    condition: succeeded()
+    steps:
+      - template: ../runtime-compile/nodejs/install-nodejs.yaml
+        parameters:
+          NODE_VERSION: ${{ parameters.NODE_VERSION }}
+          BLOCK_OLD_VERSIONS: ${{ parameters.NODE_BLOCK_OLD_VERSION }}
+      
+      - template: ../runtime-compile/nodejs/cache-node.yaml
+        parameters:
+          NPM_CONFIG_CACHE: ${{ parameters.NPM_CONFIG_CACHE_PATH }}
+          NPM_CLEAN_FORCE: false
+      
+      - template: ./npm/unit-test.yaml
+        parameters:
+          TIMEOUT_IN_MINUTES: ${{ parameters.UNIT_TEST_TIMEOUT_MINUTES }}
+
+  - job: SAST
+    dependsOn: Tests
+    condition: succeeded()
+    steps:
+      - template: ./sast/checkmarx/checkmarx.yaml
+      - template: ./sast/sonarqube/sonarqube.yaml

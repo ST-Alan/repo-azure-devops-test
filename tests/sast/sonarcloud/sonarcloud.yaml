@@ -1,0 +1,31 @@
+parameters:
+  DISABLE_BB: false
+  USE_SONAR: true
+
+steps:
+  - task: SonarCloudPrepare@3
+    inputs:
+      SonarCloud: 'SonarCloud'
+      organization: 'rimac-seguros'
+      scannerMode: 'CLI'
+      configMode: 'file'
+      extraProperties: |
+        sonar.scanner.metadataFilePath=$(Agent.TempDirectory)/sonar/$(Build.BuildNumber)/test/report-task.txt
+    displayName: 'Prepare SonarCloud analysis'
+
+  - task: SonarCloudAnalyze@3
+    inputs:
+      jdkversion: 'JAVA_HOME_17_X64'
+    displayName: 'Run Code analysis SonarCloud'
+
+  - task: SonarCloudPublish@3
+    inputs:
+      pollingTimeoutSec: '300'
+    displayName: 'Publish Quality Gate Result SonarCloud'
+
+  - ${{ if eq(parameters.DISABLE_BB, false) }}:
+    - task: sonarcloud-buildbreaker@2
+      inputs:
+        SonarCloud: 'SonarCloud'
+        organization: 'rimac-seguros'
+      displayName: 'SonarCloud Buildbreaker'  

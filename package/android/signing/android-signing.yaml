@@ -1,0 +1,16 @@
+parameters:
+  APK_FILES: ''
+  APK_SIGNER_KEYSTORE_FILE: ''
+  APK_SIGNER_KEYSTORE_PASSWORD: ''
+  APK_SIGNER_KEYSTORE_ALIAS: ''
+  APK_SIGNER_KEY_PASSWORD: ''
+
+steps: 
+  - task: AndroidSigning@3
+    inputs:
+      apkFiles: ${{ parameters.APK_FILES }} #{{ agent.workingdirectory }}/app-build/mundo-rimac.aab
+      apksignerKeystoreFile: ${{ parameters.APK_SIGNER_KEYSTORE_FILE }}#'-s $(Agent.TempDirectory)/settings.keystore'
+      apksignerKeystorePassword: ${{ parameters.APK_SIGNER_KEYSTORE_PASSWORD }}#'8765678'
+      apksignerKeystoreAlias: ${{ parameters.APK_SIGNER_KEYSTORE_ALIAS }}#'alias-keystore-file'
+      apksignerKeyPassword: ${{ parameters.APK_SIGNER_KEY_PASSWORD }}#'key-password'
+    displayName: 'Android Signing'

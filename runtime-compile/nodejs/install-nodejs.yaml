@@ -1,0 +1,37 @@
+parameters:
+  NODE_VERSION: ''
+  BLOCK_OLD_VERSIONS: true
+
+steps:
+  # Validating NodeJS version
+  - script: |
+      export ERROR_FLAG=True
+      ACCEPTED_NODE_VERSIONS=($(ACCEPTED_NODE_VERSIONS))
+
+      for version in "${ACCEPTED_NODE_VERSIONS[@]}"; do
+        if [ "$VERSION_NODEJS" == "$version" ]; then
+          echo "##[section]Valid version of NodeJS Runtime"
+          ERROR_FLAG=False
+        fi
+      done
+
+      if [ "$ERROR_FLAG" == "True" ] && [ "$BLOCK_OLD_VERSIONS" == "True" ]; then
+        echo "##[error]Invalid version of NodeJS Runtime"
+        exit 1
+      fi
+    displayName: 'Validating NodeJS version'
+    env:
+      BLOCK_OLD_VERSIONS: ${{ parameters.BLOCK_OLD_VERSIONS }}
+      VERSION_NODEJS: ${{ parameters.NODE_VERSION }}
+
+
+  - task: NodeTool@0
+    inputs:
+      versionSource: 'spec'
+      versionSpec: ${{ parameters.NODE_VERSION }}
+    displayName: 'Installing NodeJS ${{ parameters.NODE_VERSION }}'
+ 
+  - script: |
+      echo "##[section]NodeJS Version:" | node -v
+      echo "##[section]NPM Version:" | npm -v 
+    displayName: 'Checking node and npm versions'

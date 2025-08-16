@@ -1,0 +1,15 @@
+parameters:
+  DIRECTORIES_BUILD: []
+
+steps:
+  # Execute build for each directory path
+  - ${{ each p in parameters.DIRECTORIES_BUILD }}:  
+      - script: |
+          cd ${{ p }}
+          npm run build
+        displayName: "Build on: ${{ p }}"
+
+      - script: |
+          cd ${{ p }}
+          ls -a $(System.DefaultWorkingDirectory)
+        displayName: 'List Build Output'

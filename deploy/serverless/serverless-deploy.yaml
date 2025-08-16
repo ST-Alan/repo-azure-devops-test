@@ -1,0 +1,112 @@
+parameters:
+  AWS_ACCESS_KEY_ID: ''
+  AWS_SECRET_ACCESS_KEY': ''
+  AWS_REGION: ''
+  AWS_ACCOUNT: ''
+  AWS_ROLE_BY_ACCOUNT: ''
+  STAGE: ''
+  DYNAMODB_SEED_DEPLOY' : false
+  DIRECTORIES_DEPLOY' : ['.']
+  NODE_VERSION: ''
+
+steps:
+  - template: ../../runtime-compile/nodejs/install-nodejs.yaml
+    parameters:
+      NODE_VERSION: ${{ parameters.NODE_VERSION }}
+  
+  - script: |
+      npm install -g serverless
+    displayName: 'Install Serverless'
+
+  - script: |
+      #temp_credentials=$(aws sts assume-role --duration-seconds 3600 \
+      #  --role-arn arn:aws:iam::${{ parameters.AWS_ACCOUNT }}:role/${{ parameters.AWS_ROLE_BY_ACCOUNT }} \
+      #  --role-session-name sls-deploy \
+      #  --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" \
+      #  --output text)
+      
+      aws sts get-caller-identity
+      temp_credentials=$(aws sts get-session-token --duration-seconds 3600 --output text --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]")
+      
+      export TEMP_AWS_ACCESS_KEY_ID=$(echo $temp_credentials | cut -d' ' -f1)
+      export TEMP_AWS_SECRET_ACCESS_KEY=$(echo $temp_credentials | cut -d' ' -f2)
+      export TEMP_AWS_SESSION_TOKEN=$(echo $temp_credentials | cut -d' ' -f3)
+
+      echo "##vso[task.setvariable variable=AWS_ACCESS_KEY_ID;isOutput=true]$TEMP_AWS_ACCESS_KEY_ID"
+      echo "##vso[task.setvariable variable=AWS_SECRET_ACCESS_KEY;isOutput=true]$TEMP_AWS_SECRET_ACCESS_KEY"
+      echo "##vso[task.setvariable variable=AWS_SESSION_TOKEN;isOutput=true]$TEMP_AWS_SESSION_TOKEN"
+
+    displayName: 'Setup AWS Credentials'
+    name: AWSCredentials
+    env:
+      AWS_ACCESS_KEY_ID: ${{ parameters.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ parameters.AWS_SECRET_ACCESS_KEY }}
+
+
+  - script: |
+      ERROR_FLAG=true
+
+      if [ -f "serverless.yml" ]; then
+        slsfile="serverless.yml"
+      elif [ -f "serverless.yaml" ]; then
+        slsfile="serverless.yaml"
+      else
+        echo "El archivo serverless no existe" >&2
+        exit 1
+      fi
+
+      runtime=$(yq e '.provider.runtime' "$slsfile")
+      echo "runtime $runtime"
+
+      ACCEPTED_NODE_VERSIONS_SERVERLESS=($(ACCEPTED_NODE_VERSIONS_SERVERLESS))
+
+      for version in "${ACCEPTED_NODE_VERSIONS_SERVERLESS[@]}"; do
+        if [ "$runtime" == "$version" ]; then
+          echo "##[section]Valid version of NodeJS Runtime $runtime"
+          ERROR_FLAG=false
+        fi
+      done
+
+      if [ "$ERROR_FLAG" == "true" ]; then
+        echo "##[error]Invalid version of NodeJS Runtime"
+        exit 1
+      fi 
+    displayName: 'Validate Serverless Runtime'
+      
+
+  - ${{ each dir in parameters.DIRECTORIES_DEPLOY }}:
+      - script: |
+          apigateway=''
+          cd "${{ dir }}"
+          export ENDPOINT_API=$(ENDPOINT_API_CATALOG)
+          
+          serverless package --package my-artifacts --stage ${{ parameters.STAGE }}
+          echo "Contenido de ${{ dir }}/my-artifacts"
+          ls -la ./my-artifacts
+          outputLog=$(serverless deploy --stage ${{ parameters.STAGE }} --region ${{ parameters.AWS_REGION }} --verbose)
+
+          echo "${outputLog}"
+          
+          if [ "${{ dir }}" = "." ]; then
+              idApiGateway=$(echo "$outputLog" | grep -oP 'apiGatewayRestApiId:\s*\K\w+' | head -1)
+              if [ ${#idApiGateway} -le 12 ]; then
+                  apigateway=$idApiGateway
+              fi
+          fi
+
+          echo "##vso[task.setvariable variable=apigateway;isOutput=true]$apigateway"
+        displayName: 'Deploy ${{ dir }}'
+        env:
+          AWS_ACCESS_KEY_ID: $(AWSCredentials.AWS_ACCESS_KEY_ID)
+          AWS_SECRET_ACCESS_KEY: $(AWSCredentials.AWS_SECRET_ACCESS_KEY)
+          AWS_SESSION_TOKEN: $(AWSCredentials.AWS_SESSION_TOKEN)
+
+      - script: |
+          export ENDPOINT_API=$(ENDPOINT_API_CATALOG)  
+          serverless dynamodb:seed --stage ${{ parameters.STAGE }}
+        displayName: 'Deploy dynamodb ${{ dir }}'
+        condition: and(succeeded(), eq(${{ parameters.DYNAMODB_SEED_DEPLOY }}, true))
+        env:
+          AWS_ACCESS_KEY_ID: $(AWSCredentials.AWS_ACCESS_KEY_ID)
+          AWS_SECRET_ACCESS_KEY: $(AWSCredentials.AWS_SECRET_ACCESS_KEY)
+          AWS_SESSION_TOKEN: $(AWSCredentials.AWS_SESSION_TOKEN)

@@ -1,0 +1,33 @@
+parameters:
+  WORKING_DIRECTORY: ''
+  FILE_PATH: ''
+  VERSION: ''
+  ANDROID_FILE_BUILD: ''
+
+steps:
+  - bash: |
+      dir_build="${{ parameters.WORKING_DIRECTORY }}-build"
+      path_build="$(System.DefaultWorkingDirectory)/$dir_build"
+
+      mkdir $dir_build
+
+      cd ${{ parameters.WORKING_DIRECTORY }}${{ parameters.FILE_PATH }}
+
+      archivoAAR="${{ parameters.WORKING_DIRECTORY }}-${{ parameters.VERSION }}.aar"
+      file_path_AAR="$path_build/$archivoAAR"
+
+      echo $file_path_AAR
+
+      find_name_AAR=$(find . -maxdepth 1 -type f -name "*.aar")
+      echo $find_name_AAR
+
+      mv $find_name_AAR $file_path_AAR
+
+      #mv ${{ parameters.WORKING_DIRECTORY }}-${{ parameters.ANDROID_FILE_BUILD }}.aar $file_path_AAR
+
+      cd $(System.DefaultWorkingDirectory)/${{ parameters.WORKING_DIRECTORY }}
+      mv pom.xml $path_build/${{ parameters.WORKING_DIRECTORY }}-${{ parameters.VERSION }}.pom
+
+      echo "##vso[task.setvariable variable=FILE_PATH_BUILD]$path_build"
+      echo "##vso[task.setvariable variable=ARTIFACT_NAME_BUILD]$dir_build"
+    displayName: 'Locating files to publish'

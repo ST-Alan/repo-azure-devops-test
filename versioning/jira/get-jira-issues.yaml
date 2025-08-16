@@ -1,0 +1,38 @@
+parameters:
+  GITHUB_API_URL: ''
+  GITHUB_TOKEN: ''
+  JIRA_PROJECT_KEY: ''
+
+steps:
+- script: |
+    # Getting JIRA issues keys from github PR commits
+
+    declare -a JIRA_ISSUE_KEYS
+    #messages=$(curl --location '${{ parameters.GITHUB_API_URL }}/repos/$(Build.Repository.Name)/pulls/$(System.PullRequest.PullRequestNumber)/commits?per_page=100' --header 'Authorization: Bearer ${{ parameters.GITHUB_TOKEN }}' | jq '.[].commit.message' | jq -s '.')
+    #IFS=$'\n' read -rd '' -a commit_messages <<< $messages
+    #length=${#commit_messages[@]}
+    #last_index=$((length - 1))
+    #unset commit_messages[0]
+    #unset commit_messages[$last_index]
+    regex='${{ parameters.JIRA_PROJECT_KEY }}-[0-9]+'
+
+    #for message in "${commit_messages[@]}"; do
+    while IFS= read -r message
+    do
+        if [[ $message =~ $regex ]]; then
+            ISSUE_KEY=${BASH_REMATCH[0]}
+            if [[ ${JIRA_ISSUE_KEYS[@]} =~ $ISSUE_KEY ]]; then
+                echo "Issue key existente, omitido"
+            else
+                echo "Nuevo issue key detectado, se agrega a memoria"
+                JIRA_ISSUE_KEYS+=($ISSUE_KEY)
+            fi  
+        fi
+    #done
+    done < "all-commits-messages.txt"
+
+    JIRA_ISSUES_KEYS_STRING="${JIRA_ISSUE_KEYS[@]}"
+    echo "JIRA ISSUES KEYS: $JIRA_ISSUES_KEYS_STRING"
+    echo "##vso[task.setvariable variable=OBTAINED_JIRA_ISSUES;isOutput=true]$JIRA_ISSUES_KEYS_STRING"
+  displayName: Get Jira Issues
+  name: GetIssues

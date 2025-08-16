@@ -1,0 +1,32 @@
+parameters:
+  name: DIRECTORIES_BUILD
+  type: object
+  default: []
+  IS_NEW_API_CATALOG: ''
+  URL_API_CATALOG: 'https://842d8wgxyf.execute-api.us-east-1.amazonaws.com/PROD/api-sec/'
+
+steps:   
+  - ${{ if eq(length(parameters.DIRECTORIES_BUILD), 0) }}:
+    - script: |
+        echo "No existe directorio Build"
+  - ${{ else }}:     
+      - ${{ each p in parameters.DIRECTORIES_BUILD }}:  
+          - script: |
+              echo "Step 1"
+              cd ${{ p }}    
+              echo "Step 2" 
+
+              if [[ "${{ parameters.IS_NEW_API_CATALOG }}" = true ]]; then
+                export ENDPOINT_API=${{ parameters.URL_API_CATALOG }}
+              else
+                export ENDPOINT_API=$(ENDPONT_API_OLD_CATALOG)
+              fi
+              echo "Step 3 $ENDPOINT_API" 
+              npm config fix
+              echo "Step 4" 
+              npm run build
+              echo "Step 5" 
+              echo "-----------------------------------------------"
+              echo "--------- Finished Build on ${{ p }} ----------"
+              echo "-----------------------------------------------" 
+            displayName: "Executing Build on: ${{ p }}"

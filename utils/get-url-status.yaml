@@ -1,0 +1,17 @@
+parameters:
+  URL: ''
+
+steps:
+  - script: |
+      echo ${{ parameters.URL }}
+      response=$(curl -s -o /dev/null -w "%{http_code}" ${{ parameters.URL }})
+      echo $response
+      if [ $response -eq 200 ]; then
+        echo "Ambiente amplify OK"
+        # echo "##vso[task.setvariable variable=status;]success"
+      else
+        echo "Ambiente amplify no deployado"
+        exit 1
+        # echo "##vso[task.setvariable variable=status;]failure"
+      fi
+    displayName: 'Get Status'
